@@ -1,0 +1,279 @@
+{
+  "encoding": "o200k_base",
+  "sampleCount": 12,
+  "files": [
+    "BP_K2Benchmark.uasset",
+    "BP_K2LargeProjection.uasset"
+  ],
+  "profiles": [
+    {
+      "variant": "stock unreal-mcp",
+      "profile": "search",
+      "toolCount": 5,
+      "schemaTokens": 1395,
+      "instructionTokens": 929
+    },
+    {
+      "variant": "stock unreal-mcp",
+      "profile": "full",
+      "toolCount": 141,
+      "schemaTokens": 44102,
+      "instructionTokens": 994
+    },
+    {
+      "variant": "K2 Workbench",
+      "profile": "search",
+      "toolCount": 7,
+      "schemaTokens": 1858,
+      "instructionTokens": 337
+    },
+    {
+      "variant": "K2 Workbench",
+      "profile": "full",
+      "toolCount": 147,
+      "schemaTokens": 45443,
+      "instructionTokens": 554
+    },
+    {
+      "variant": "K2 Workbench",
+      "profile": "compact",
+      "toolCount": 1,
+      "schemaTokens": 141,
+      "instructionTokens": 78
+    }
+  ],
+  "results": [
+    {
+      "scenario": "full saved asset report",
+      "variant": "stock rust-uasset CLI",
+      "medianMs": 18.13,
+      "p95Ms": 18.81,
+      "medianInputTokens": 36,
+      "medianOutputTokens": 311,
+      "medianTotalTokens": 347,
+      "calls": 1
+    },
+    {
+      "scenario": "full saved asset report",
+      "variant": "K2 Rust CLI",
+      "medianMs": 17.66,
+      "p95Ms": 18.91,
+      "medianInputTokens": 39,
+      "medianOutputTokens": 311,
+      "medianTotalTokens": 350,
+      "calls": 1
+    },
+    {
+      "scenario": "full saved asset report",
+      "variant": "K2 MCP offline reader",
+      "medianMs": 25.81,
+      "p95Ms": 27.43,
+      "medianInputTokens": 48,
+      "medianOutputTokens": 311,
+      "medianTotalTokens": 359,
+      "calls": 1
+    },
+    {
+      "scenario": "live EventGraph, same explanation",
+      "variant": "stock unreal-mcp",
+      "medianMs": 19,
+      "p95Ms": 22.07,
+      "medianInputTokens": 30,
+      "medianOutputTokens": 141,
+      "medianTotalTokens": 171,
+      "calls": 1
+    },
+    {
+      "scenario": "live EventGraph, same explanation",
+      "variant": "K2 Workbench",
+      "medianMs": 18.28,
+      "p95Ms": 27.83,
+      "medianInputTokens": 30,
+      "medianOutputTokens": 141,
+      "medianTotalTokens": 171,
+      "calls": 1
+    },
+    {
+      "scenario": "saved EventGraph, compact pins",
+      "variant": "K2 Rust CLI",
+      "medianMs": 17.86,
+      "p95Ms": 18.91,
+      "medianInputTokens": 46,
+      "medianOutputTokens": 2211,
+      "medianTotalTokens": 2257,
+      "calls": 1
+    },
+    {
+      "scenario": "saved EventGraph, compact pins",
+      "variant": "K2 MCP offline reader",
+      "medianMs": 26.05,
+      "p95Ms": 31.92,
+      "medianInputTokens": 50,
+      "medianOutputTokens": 2211,
+      "medianTotalTokens": 2261,
+      "calls": 1
+    },
+    {
+      "scenario": "graph projection: warm live snapshot",
+      "variant": "Full fields",
+      "medianMs": 18.66,
+      "p95Ms": 20.42,
+      "medianInputTokens": 41,
+      "medianOutputTokens": 2442,
+      "medianTotalTokens": 2483,
+      "calls": 1
+    },
+    {
+      "scenario": "graph projection: warm live snapshot",
+      "variant": "Nodes only",
+      "medianMs": 11.82,
+      "p95Ms": 14.54,
+      "medianInputTokens": 46,
+      "medianOutputTokens": 514,
+      "medianTotalTokens": 560,
+      "calls": 1
+    },
+    {
+      "scenario": "graph projection: warm live snapshot",
+      "variant": "Links only",
+      "medianMs": 19.35,
+      "p95Ms": 22.15,
+      "medianInputTokens": 46,
+      "medianOutputTokens": 1815,
+      "medianTotalTokens": 1861,
+      "calls": 1
+    },
+    {
+      "scenario": "graph projection: warm live snapshot",
+      "variant": "Values only",
+      "medianMs": 15.11,
+      "p95Ms": 18.73,
+      "medianInputTokens": 46,
+      "medianOutputTokens": 1255,
+      "medianTotalTokens": 1301,
+      "calls": 1
+    },
+    {
+      "scenario": "graph projection: warm disk snapshot",
+      "variant": "Full fields",
+      "medianMs": 16.67,
+      "p95Ms": 17.14,
+      "medianInputTokens": 41,
+      "medianOutputTokens": 1900,
+      "medianTotalTokens": 1941,
+      "calls": 1
+    },
+    {
+      "scenario": "graph projection: warm disk snapshot",
+      "variant": "Nodes only",
+      "medianMs": 15.75,
+      "p95Ms": 16.62,
+      "medianInputTokens": 46,
+      "medianOutputTokens": 525,
+      "medianTotalTokens": 571,
+      "calls": 1
+    },
+    {
+      "scenario": "graph projection: warm disk snapshot",
+      "variant": "Links only",
+      "medianMs": 16.31,
+      "p95Ms": 16.84,
+      "medianInputTokens": 46,
+      "medianOutputTokens": 1273,
+      "medianTotalTokens": 1319,
+      "calls": 1
+    },
+    {
+      "scenario": "graph projection: warm disk snapshot",
+      "variant": "Values only",
+      "medianMs": 16.63,
+      "p95Ms": 17.7,
+      "medianInputTokens": 46,
+      "medianOutputTokens": 1266,
+      "medianTotalTokens": 1312,
+      "calls": 1
+    },
+    {
+      "scenario": "large graph gateway reply",
+      "variant": "Inline",
+      "medianMs": 14.52,
+      "p95Ms": 17.62,
+      "medianInputTokens": 55,
+      "medianOutputTokens": 26231,
+      "medianTotalTokens": 26286,
+      "calls": 1
+    },
+    {
+      "scenario": "large graph gateway reply",
+      "variant": "Cached file",
+      "medianMs": 16.02,
+      "p95Ms": 19.29,
+      "medianInputTokens": 52,
+      "medianOutputTokens": 80,
+      "medianTotalTokens": 132,
+      "calls": 1
+    },
+    {
+      "scenario": "known pin: change default, compile and save",
+      "variant": "stock unreal-mcp",
+      "medianMs": 88.18,
+      "p95Ms": 95.82,
+      "medianInputTokens": 102,
+      "medianOutputTokens": 64,
+      "medianTotalTokens": 166,
+      "calls": 3
+    },
+    {
+      "scenario": "known pin: change default, compile and save",
+      "variant": "K2 compact patch",
+      "medianMs": 75.77,
+      "p95Ms": 100.71,
+      "medianInputTokens": 77,
+      "medianOutputTokens": 142,
+      "medianTotalTokens": 218,
+      "calls": 1
+    },
+    {
+      "scenario": "inspect pin, change default, compile and save",
+      "variant": "stock unreal-mcp",
+      "medianMs": 103.08,
+      "p95Ms": 113.93,
+      "medianInputTokens": 144,
+      "medianOutputTokens": 1428,
+      "medianTotalTokens": 1572,
+      "calls": 4
+    },
+    {
+      "scenario": "inspect pin, change default, compile and save",
+      "variant": "K2 compact patch",
+      "medianMs": 85.98,
+      "p95Ms": 95.6,
+      "medianInputTokens": 138,
+      "medianOutputTokens": 511,
+      "medianTotalTokens": 649,
+      "calls": 2
+    }
+  ],
+  "engine": "5.6.1",
+  "smokeChecks": [
+    "preview leaves saved bytes unchanged",
+    "stale patch refused",
+    "graph-context node search",
+    "live and disk projections have independent deltas; the disk cache survives a fresh MCP session",
+    "native node inventory skips links and defaults; a large reply preserves exact bytes and reuses its file",
+    "node replacement rejects incompatible pin mappings and preserves links across save",
+    "explicit remapping transfers links to different pin names",
+    "native graph to DSL to a fresh native graph preserves typed pins, literals and wiring"
+  ],
+  "projectionNativeBytes": {
+    "full": 115944,
+    "nodes": 29118
+  },
+  "roundtrip": {
+    "original": "/Game/K2Bench/BP_DslOriginal_mx87wlq2",
+    "reconstructed": "/Game/K2Bench/BP_DslRebuilt_mx87wlq2",
+    "nodes": 5,
+    "pins": 28,
+    "links": 4
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "targets": [
+    {
+      "name": "5.6",
+      "engine": "C:/Program Files/Epic Games/UE_5.6",
+      "project": "C:/UnrealProjects/MyProject/MyProject.uproject"
+    }
+  ]
+}

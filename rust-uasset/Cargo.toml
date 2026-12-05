@@ -1,0 +1,33 @@
+[package]
+name = "rust-uasset"
+version = "0.4.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Reads Unreal Engine .uasset / .umap packages and prints them as compact, LLM friendly text or JSON"
+license = "MIT-0"
+repository = "https://github.com/tera8m4/rust-uasset"
+readme = "README.md"
+keywords = ["unreal", "uasset", "ue5", "blueprint", "parser"]
+categories = ["game-development", "parser-implementations", "command-line-utilities"]
+
+[lib]
+name = "rust_uasset"
+path = "src/lib.rs"
+
+[[bin]]
+name = "uasset"
+path = "src/main.rs"
+
+[[bin]]
+name = "uasset_stats"
+path = "src/bin/uasset_stats.rs"
+
+[dependencies]
+
+thiserror = "2.0.12"
+blake3 = "1.8"
+sha2 = "0.10.9"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tempfile = "3.20"
+fs2 = "0.4"

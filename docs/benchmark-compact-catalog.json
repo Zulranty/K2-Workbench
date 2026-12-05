@@ -1,0 +1,210 @@
+{
+  "encoding": "o200k_base",
+  "sampleCount": 12,
+  "files": [
+    "BP_K2Benchmark.uasset"
+  ],
+  "profiles": [
+    {
+      "variant": "stock unreal-mcp",
+      "profile": "search",
+      "toolCount": 5,
+      "schemaTokens": 1395,
+      "instructionTokens": 929
+    },
+    {
+      "variant": "stock unreal-mcp",
+      "profile": "full",
+      "toolCount": 141,
+      "schemaTokens": 44102,
+      "instructionTokens": 994
+    },
+    {
+      "variant": "K2 Workbench",
+      "profile": "search",
+      "toolCount": 7,
+      "schemaTokens": 1832,
+      "instructionTokens": 337
+    },
+    {
+      "variant": "K2 Workbench",
+      "profile": "full",
+      "toolCount": 147,
+      "schemaTokens": 45417,
+      "instructionTokens": 554
+    },
+    {
+      "variant": "K2 Workbench",
+      "profile": "compact",
+      "toolCount": 1,
+      "schemaTokens": 119,
+      "instructionTokens": 78
+    }
+  ],
+  "results": [
+    {
+      "scenario": "full saved asset report",
+      "variant": "stock rust-uasset CLI",
+      "medianMs": 18.25,
+      "p95Ms": 21.65,
+      "medianInputTokens": 37,
+      "medianOutputTokens": 311,
+      "medianTotalTokens": 348,
+      "calls": 1
+    },
+    {
+      "scenario": "full saved asset report",
+      "variant": "K2 Rust CLI",
+      "medianMs": 17.98,
+      "p95Ms": 22.03,
+      "medianInputTokens": 40,
+      "medianOutputTokens": 311,
+      "medianTotalTokens": 351,
+      "calls": 1
+    },
+    {
+      "scenario": "full saved asset report",
+      "variant": "K2 MCP offline reader",
+      "medianMs": 26.98,
+      "p95Ms": 31.11,
+      "medianInputTokens": 49,
+      "medianOutputTokens": 311,
+      "medianTotalTokens": 360,
+      "calls": 1
+    },
+    {
+      "scenario": "live EventGraph, same explanation",
+      "variant": "stock unreal-mcp",
+      "medianMs": 17.52,
+      "p95Ms": 32.48,
+      "medianInputTokens": 30,
+      "medianOutputTokens": 139,
+      "medianTotalTokens": 169,
+      "calls": 1
+    },
+    {
+      "scenario": "live EventGraph, same explanation",
+      "variant": "K2 Workbench",
+      "medianMs": 22.02,
+      "p95Ms": 28.57,
+      "medianInputTokens": 30,
+      "medianOutputTokens": 139,
+      "medianTotalTokens": 169,
+      "calls": 1
+    },
+    {
+      "scenario": "saved EventGraph, compact pins",
+      "variant": "K2 Rust CLI",
+      "medianMs": 18.5,
+      "p95Ms": 19.47,
+      "medianInputTokens": 47,
+      "medianOutputTokens": 2213,
+      "medianTotalTokens": 2260,
+      "calls": 1
+    },
+    {
+      "scenario": "saved EventGraph, compact pins",
+      "variant": "K2 MCP offline reader",
+      "medianMs": 26.71,
+      "p95Ms": 28.75,
+      "medianInputTokens": 51,
+      "medianOutputTokens": 2213,
+      "medianTotalTokens": 2264,
+      "calls": 1
+    },
+    {
+      "scenario": "catalog: focused first read in a new session",
+      "variant": "K2 search",
+      "medianMs": 33.3,
+      "p95Ms": 44.86,
+      "medianInputTokens": 34,
+      "medianOutputTokens": 109,
+      "medianTotalTokens": 143,
+      "calls": 1
+    },
+    {
+      "scenario": "catalog: focused first read in a new session",
+      "variant": "K2 compact gateway",
+      "medianMs": 38.57,
+      "p95Ms": 46.54,
+      "medianInputTokens": 39,
+      "medianOutputTokens": 109,
+      "medianTotalTokens": 148,
+      "calls": 1
+    },
+    {
+      "scenario": "catalog: one verified save",
+      "variant": "K2 search",
+      "medianMs": 34.71,
+      "p95Ms": 68.83,
+      "medianInputTokens": 43,
+      "medianOutputTokens": 1,
+      "medianTotalTokens": 44,
+      "calls": 1
+    },
+    {
+      "scenario": "catalog: one verified save",
+      "variant": "K2 compact gateway",
+      "medianMs": 39.21,
+      "p95Ms": 61.55,
+      "medianInputTokens": 49,
+      "medianOutputTokens": 1,
+      "medianTotalTokens": 50,
+      "calls": 1
+    },
+    {
+      "scenario": "known pin: change default, compile and save",
+      "variant": "stock unreal-mcp",
+      "medianMs": 88.48,
+      "p95Ms": 120.98,
+      "medianInputTokens": 100,
+      "medianOutputTokens": 64,
+      "medianTotalTokens": 164,
+      "calls": 3
+    },
+    {
+      "scenario": "known pin: change default, compile and save",
+      "variant": "K2 compact patch",
+      "medianMs": 83.84,
+      "p95Ms": 98.41,
+      "medianInputTokens": 73,
+      "medianOutputTokens": 140,
+      "medianTotalTokens": 213,
+      "calls": 1
+    },
+    {
+      "scenario": "inspect pin, change default, compile and save",
+      "variant": "stock unreal-mcp",
+      "medianMs": 108.45,
+      "p95Ms": 142.49,
+      "medianInputTokens": 142,
+      "medianOutputTokens": 1426,
+      "medianTotalTokens": 1568,
+      "calls": 4
+    },
+    {
+      "scenario": "inspect pin, change default, compile and save",
+      "variant": "K2 compact patch",
+      "medianMs": 92.11,
+      "p95Ms": 117.89,
+      "medianInputTokens": 135,
+      "medianOutputTokens": 502,
+      "medianTotalTokens": 638,
+      "calls": 2
+    }
+  ],
+  "engine": "5.6.1",
+  "smokeChecks": [
+    "preview leaves saved bytes unchanged",
+    "stale patch refused",
+    "graph-context node search",
+    "gateway exposes one unchanged tool before and after docs, reads and writes",
+    "gateway reads the same graph as a direct call and verifies a saved pin",
+    "the gateway preserves the read-only bridge policy"
+  ],
+  "catalogDocs": {
+    "inputTokens": 13,
+    "outputTokens": 164,
+    "elapsedMs": 1.71
+  }
+}

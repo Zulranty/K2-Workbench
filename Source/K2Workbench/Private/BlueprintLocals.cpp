@@ -1,0 +1,367 @@
+#include "BlueprintPatch.h"
+#include "BlueprintTypes.h"
+
+#include "EdGraph/EdGraph.h"
+#include "EdGraphSchema_K2.h"
+#include "Engine/Blueprint.h"
+#include "GameFramework/Actor.h"
+#include "K2Node_FunctionEntry.h"
+#include "K2Node_FunctionResult.h"
+#include "K2Node_VariableGet.h"
+#include "K2Node_VariableSet.h"
+#include "Kismet2/BlueprintEditorUtils.h"
+#include "UObject/StructOnScope.h"
+#include "UObject/UnrealType.h"
+
+namespace RustUAsset
+{
+namespace
+{
+UK2Node_FunctionEntry* LocalEntry(UBlueprint* Blueprint, UEdGraph& Graph, FString& Error)
+{
+	if (Blueprint && Blueprint->FunctionGraphs.Contains(&Graph) && FBlueprintEditorUtils::DoesSupportLocalVariables(&Graph))
+	{
+		TArray<UK2Node_FunctionEntry*> Entries;
+		Graph.GetNodesOfClass(Entries);
+		if (Entries.Num() == 1) return Entries[0];
+	}
+	Error = TEXT("Local variable operations require a Blueprint-owned function graph with one entry node");
+	return nullptr;
+}
+
+bool NameInUse(const UK2Node_FunctionEntry& Entry, FName Name)
+{
+	if (Entry.FindPin(Name) || Entry.LocalVariables.ContainsByPredicate([Name](const FBPVariableDescription& Variable)
+	{
+		return Variable.VarName == Name;
+	})) return true;
+
+	TArray<UK2Node_FunctionResult*> Results;
+	Entry.GetGraph()->GetNodesOfClass(Results);
+	return Results.ContainsByPredicate([Name](const UK2Node_FunctionResult* Result) { return Result->FindPin(Name) != nullptr; });
+}
+
+TArray<UK2Node_Variable*> LocalUses(UEdGraph& Function, const FBPVariableDescription& Variable)
+{
+	TArray<UEdGraph*> Graphs{&Function};
+	Function.GetAllChildrenGraphs(Graphs);
+	const FString Scope = Function.GetName();
+	TArray<UK2Node_Variable*> Uses;
+	for (UEdGraph* Graph : Graphs)
+	{
+		for (UEdGraphNode* Node : Graph->Nodes)
+		{
+			auto* Use = Cast<UK2Node_Variable>(Node);
+			if (!Use) continue;
+			const FMemberReference& Reference = Use->VariableReference;
+			if (Reference.GetMemberScopeName() == Scope
+				&& (Reference.GetMemberGuid().IsValid() ? Reference.GetMemberGuid() == Variable.VarGuid
+					: Reference.GetMemberName() == Variable.VarName))
+			{
+				Uses.Add(Use);
+			}
+		}
+	}
+	return Uses;
+}
+
+bool NormalizeDefault(UK2Node_FunctionEntry& Entry, FBPVariableDescription& Variable, const FString& Text, FString& Error)
+{
+	if (Text.IsEmpty())
+	{
+		Variable.DefaultValue.Reset();
+		return true;
+	}
+	const UFunction* Scope = FFunctionFromNodeHelper(&Entry).Function;
+	const FProperty* Property = Scope ? Scope->FindPropertyByName(Variable.VarName) : nullptr;
+	if (!Property || Property->HasAnyPropertyFlags(CPF_Parm))
+	{
+		Error = TEXT("Unreal could not resolve the local variable property: ") + Variable.VarName.ToString();
+		return false;
+	}
+	// Validate and normalize using the same property conversion as FunctionEntry uses on save.
+	const bool bInvalidBool = CastField<const FBoolProperty>(Property) && !Text.Equals(TEXT("true"), ESearchCase::IgnoreCase)
+		&& !Text.Equals(TEXT("false"), ESearchCase::IgnoreCase) && Text != TEXT("1") && Text != TEXT("0");
+	const bool bLongName = CastField<const FNameProperty>(Property) && Text.Len() >= NAME_SIZE;
+	if (bInvalidBool || bLongName)
+	{
+		Error = TEXT("Invalid local default for ") + Variable.VarName.ToString();
+		return false;
+	}
+	FStructOnScope Values(Scope);
+	FString Canonical;
+	if (!FBlueprintEditorUtils::PropertyValueFromString(Property, Text, Values.GetStructMemory(), &Entry)
+		|| !FBlueprintEditorUtils::PropertyValueToString(Property, Values.GetStructMemory(), Canonical, &Entry))
+	{
+		Error = TEXT("Invalid local default for ") + Variable.VarName.ToString();
+		return false;
+	}
+	Variable.DefaultValue = MoveTemp(Canonical);
+	return true;
+}
+
+bool IsLocalValuePin(const UK2Node_Variable& Node, const UEdGraphPin& Pin, FName Name)
+{
+	if (Pin.PinType.PinCategory == UEdGraphSchema_K2::PC_Exec) return false;
+	if (Pin.PinName == Name) return true;
+	return Pin.Direction == EGPD_Output && Node.IsA<UK2Node_VariableSet>();
+}
+
+struct FPinEndpoint
+{
+	UEdGraphNode* Node;
+	FName Name;
+	EEdGraphPinDirection Direction;
+
+	UEdGraphPin* Resolve() const
+	{
+		auto* const* Pin = Node->Pins.FindByPredicate([this](const UEdGraphPin* Candidate)
+		{
+			return Candidate && !Candidate->bOrphanedPin && Candidate->PinName == Name && Candidate->Direction == Direction;
+		});
+		return Pin ? *Pin : nullptr;
+	}
+};
+
+struct FLocalLink
+{
+	FPinEndpoint First;
+	FPinEndpoint Second;
+	bool bValueLink;
+};
+
+bool CaptureTypeChange(const TArray<UK2Node_Variable*>& Uses, FName Name, const FEdGraphPinType& Type, UBlueprint& Blueprint,
+	TArray<FLocalLink>& Links, FString& Error)
+{
+	const auto* Schema = GetDefault<UEdGraphSchema_K2>();
+	for (UK2Node_Variable* Node : Uses)
+	{
+		for (const UEdGraphPin* Pin : Node->Pins)
+		{
+			if (!Pin || Pin->bOrphanedPin) continue;
+			const bool bValue = IsLocalValuePin(*Node, *Pin, Name);
+			if (bValue && (!Pin->SubPins.IsEmpty() || (Pin->Direction == EGPD_Input && Pin->LinkedTo.IsEmpty()
+				&& !Pin->DoesDefaultValueMatchAutogenerated())))
+			{
+				Error = TEXT("Reset the input pin or recombine the split pin before changing the local type: ") + Node->GetName();
+				return false;
+			}
+			for (const UEdGraphPin* Other : Pin->LinkedTo)
+			{
+				if (!Other || Other->bOrphanedPin) continue;
+				auto* OtherOwner = Other->GetOwningNode();
+				auto* OtherVariable = Cast<UK2Node_Variable>(OtherOwner);
+				const bool bOtherValue = OtherVariable && Uses.Contains(OtherVariable) && IsLocalValuePin(*OtherVariable, *Other, Name);
+				const auto& ThisType = bValue ? Type : Pin->PinType;
+				const auto& OtherType = bOtherValue ? Type : Other->PinType;
+				const bool bOutput = Pin->Direction == EGPD_Output;
+				if ((bValue || bOtherValue) && !Schema->ArePinTypesCompatible(bOutput ? ThisType : OtherType,
+					bOutput ? OtherType : ThisType, Blueprint.SkeletonGeneratedClass))
+				{
+					Error = TEXT("Disconnect the incompatible link before changing the local type: ")
+						+ Node->GetName() + TEXT(".") + Pin->PinName.ToString() + TEXT(" / ")
+						+ OtherOwner->GetName() + TEXT(".") + Other->PinName.ToString();
+					return false;
+				}
+				Links.Add({{Node, Pin->PinName, Pin->Direction}, {OtherOwner, Other->PinName, Other->Direction}, bValue || bOtherValue});
+			}
+		}
+	}
+	return true;
+}
+}
+
+bool IsLocalDeclarationOperation(const FString& Verb)
+{
+	return Verb == TEXT("local") || Verb == TEXT("rename-local") || Verb == TEXT("type-local")
+		|| Verb == TEXT("default-local") || Verb == TEXT("remove-local");
+}
+
+UK2Node_Variable* FGraphEditor::CreateLocalNode(const FOperation& Operation, int32 X, FString& Error)
+{
+	const auto& Args = Operation.Tokens;
+	auto* Blueprint = FBlueprintEditorUtils::FindBlueprintForGraph(&Graph);
+	const auto* Entry = LocalEntry(Blueprint, Graph, Error);
+	if (!Entry) return nullptr;
+	const FName Name(*Args[2]);
+	const auto* Variable = Entry->LocalVariables.FindByPredicate([Name](const FBPVariableDescription& Local) { return Local.VarName == Name; });
+	if (!Variable)
+	{
+		Error = TEXT("Local variable not found in this function: ") + Args[2];
+		return nullptr;
+	}
+	const bool bGet = Args[0] == TEXT("get-local");
+	FGraphNodeCreator<UK2Node_Variable> Creator(Graph);
+	auto* Node = Creator.CreateNode(false, bGet ? UK2Node_VariableGet::StaticClass() : UK2Node_VariableSet::StaticClass());
+	Node->VariableReference.SetLocalMember(Variable->VarName, Graph.GetName(), Variable->VarGuid);
+	Node->NodePosX = X;
+	Creator.Finalize();
+	const auto* Pin = Node->FindPin(Variable->VarName, bGet ? EGPD_Output : EGPD_Input);
+	if (!Pin || Pin->PinType != Variable->VarType)
+	{
+		Error = TEXT("Unreal could not resolve the typed local variable pin: ") + Args[2];
+		return nullptr;
+	}
+	bEditedLocals = true;
+	return Node;
+}
+
+bool FGraphEditor::EditLocal(const FOperation& Operation, FString& Error)
+{
+	const auto& Args = Operation.Tokens;
+	const auto& Verb = Args[0];
+	auto* Blueprint = FBlueprintEditorUtils::FindBlueprintForGraph(&Graph);
+	auto* Entry = LocalEntry(Blueprint, Graph, Error);
+	if (!Entry) return false;
+	if (!IsPatchMemberName(Args[1]) || (Verb == TEXT("rename-local") && !IsPatchMemberName(Args[2])))
+	{
+		Error = TEXT("Invalid local variable name");
+		return false;
+	}
+	const FName Name(*Args[1]);
+	const auto Find = [Entry](FName Key) { return Entry->LocalVariables.FindByPredicate([Key](const FBPVariableDescription& V) { return V.VarName == Key; }); };
+	auto* Variable = Find(Name);
+	const bool bAdd = Verb == TEXT("local");
+	const bool bType = Verb == TEXT("type-local");
+	FEdGraphPinType Type;
+	if ((bAdd || bType) && !ParseBlueprintPinType(Args[2], Type, Error)) return false;
+	if (bAdd)
+	{
+		if (NameInUse(*Entry, Name) || !FBlueprintEditorUtils::AddLocalVariable(Blueprint, &Graph, Name, Type))
+		{
+			Error = TEXT("Could not add local variable; the name may already be in use: ") + Args[1];
+			return false;
+		}
+		Variable = Find(Name);
+		if (!Variable)
+		{
+			Error = TEXT("Unreal did not retain the new local variable: ") + Args[1];
+			return false;
+		}
+		bEditedLocals = true;
+		InvalidateActions();
+		return Args.Num() == 3 || NormalizeDefault(*Entry, *Variable, Args[3], Error);
+	}
+	if (!Variable)
+	{
+		Error = TEXT("Local variable not found in this function: ") + Args[1];
+		return false;
+	}
+	bEditedLocals = true;
+	Blueprint->Modify();
+	Entry->Modify();
+	if (Verb == TEXT("default-local")) return NormalizeDefault(*Entry, *Variable, Args[2], Error);
+	const auto Uses = LocalUses(Graph, *Variable);
+	for (const auto* Use : Uses) LocalReferenceGraphs.Add(Use->GetGraph());
+	if (Verb == TEXT("remove-local"))
+	{
+		if ((Args.Num() == 3 && Args[2] != TEXT("disconnect")) || (Args.Num() == 2 && !Uses.IsEmpty()))
+		{
+			Error = FString::Printf(TEXT("Local variable has %d Get/Set reference(s). Use remove-local with disconnect to remove them."), Uses.Num());
+			return false;
+		}
+		for (auto* Use : Uses)
+		{
+			if (!Use->CanUserDeleteNode())
+			{
+				Error = TEXT("Cannot remove local variable reference: ") + Use->GetName();
+				return false;
+			}
+			if (Use->GetGraph() == &Graph)
+			{
+				if (!Apply(FOperation{{TEXT("delete"), Use->GetName(), TEXT("disconnect")}}, Error)) return false;
+			}
+			else
+			{
+				Use->GetGraph()->Modify();
+				Use->Modify();
+				Use->DestroyNode();
+			}
+		}
+		Entry->LocalVariables.RemoveAll([Name](const FBPVariableDescription& Local) { return Local.VarName == Name; });
+	}
+	else if (Verb == TEXT("rename-local"))
+	{
+		const FName NewName(*Args[2]);
+		if (Name.IsEqual(NewName, ENameCase::CaseSensitive)) return true;
+		if (NewName != Name && NameInUse(*Entry, NewName))
+		{
+			Error = TEXT("Name is already in use in this function: ") + Args[2];
+			return false;
+		}
+		for (auto* Use : Uses)
+		{
+			if (Use->RenameUserDefinedPin(Name, NewName, true) == ERenamePinResult_NameCollision)
+			{
+				Error = TEXT("The new name collides with a pin on ") + Use->GetName();
+				return false;
+			}
+		}
+		Variable->VarName = NewName;
+		Variable->FriendlyName = FName::NameToDisplayString(Args[2], Variable->VarType.PinCategory == UEdGraphSchema_K2::PC_Boolean);
+		for (auto* Use : Uses)
+		{
+			Use->Modify();
+			Use->VariableReference.SetLocalMember(NewName, Graph.GetName(), Variable->VarGuid);
+			Use->RenameUserDefinedPin(Name, NewName);
+		}
+	}
+	else
+	{
+		if (Variable->VarType == Type) return Args.Num() == 3 || NormalizeDefault(*Entry, *Variable, Args[3], Error);
+		TArray<FLocalLink> Links;
+		if (!CaptureTypeChange(Uses, Name, Type, *Blueprint, Links, Error)) return false;
+		for (auto* Use : Uses) Use->Modify();
+		// Reconstruct each node with its final type before asking the schema to reconnect the value pins.
+		for (const FLocalLink& Link : Links)
+		{
+			auto* First = Link.First.Resolve();
+			auto* Second = Link.Second.Resolve();
+			if (Link.bValueLink && First && Second && First->LinkedTo.Contains(Second)) First->BreakLinkTo(Second);
+		}
+		Variable->VarType = Type;
+		Variable->DefaultValue.Reset();
+		Variable->PropertyFlags &= ~CPF_DisableEditOnTemplate;
+		if (Type.PinCategory == UEdGraphSchema_K2::PC_Object)
+		{
+			const auto* Class = Cast<UClass>(Type.PinSubCategoryObject.Get());
+			if (Class && Class->IsChildOf(AActor::StaticClass())) Variable->PropertyFlags |= CPF_DisableEditOnTemplate;
+		}
+		FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
+		for (auto* Use : Uses)
+		{
+			Use->GetGraph()->GetSchema()->ReconstructNode(*Use);
+			const auto Direction = Use->IsA<UK2Node_VariableGet>() ? EGPD_Output : EGPD_Input;
+			const auto* Pin = FPinEndpoint{Use, Name, Direction}.Resolve();
+			if (!Pin || Pin->PinType != Type)
+			{
+				Error = TEXT("Unreal could not reconstruct the typed local variable pin on ") + Use->GetName();
+				return false;
+			}
+		}
+		for (const FLocalLink& Link : Links)
+		{
+			auto* First = Link.First.Resolve();
+			auto* Second = Link.Second.Resolve();
+			if (!First || !Second)
+			{
+				Error = TEXT("Changing the local type did not preserve a link on ") + Link.First.Node->GetName();
+				return false;
+			}
+			if (First->LinkedTo.Contains(Second)) continue;
+			const auto* Schema = Link.First.Node->GetGraph()->GetSchema();
+			if (!Link.bValueLink || Schema->CanCreateConnection(First, Second).Response != CONNECT_RESPONSE_MAKE
+				|| !Schema->TryCreateConnection(First, Second))
+			{
+				Error = TEXT("Changing the local type could not reconnect ") + Link.First.Node->GetName() + TEXT(".") + Link.First.Name.ToString();
+				return false;
+			}
+		}
+		InvalidateActions();
+		return Args.Num() == 3 || NormalizeDefault(*Entry, *Variable, Args[3], Error);
+	}
+	FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
+	InvalidateActions();
+	return true;
+}
+}

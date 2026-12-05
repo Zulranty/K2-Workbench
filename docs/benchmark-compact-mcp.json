@@ -1,0 +1,812 @@
+{
+  "encoding": "o200k_base",
+  "sampleCount": 12,
+  "files": [
+    "BP_K2Benchmark.uasset",
+    "BP_K2BatchParent.uasset",
+    "BP_K2BatchChild.uasset",
+    "BP_K2Large.uasset",
+    "BP_K2TitleUnique.uasset"
+  ],
+  "profiles": [
+    {
+      "variant": "stock unreal-mcp",
+      "profile": "search",
+      "toolCount": 5,
+      "schemaTokens": 1395,
+      "instructionTokens": 929
+    },
+    {
+      "variant": "stock unreal-mcp",
+      "profile": "full",
+      "toolCount": 141,
+      "schemaTokens": 44102,
+      "instructionTokens": 994
+    },
+    {
+      "variant": "K2 Workbench",
+      "profile": "search",
+      "toolCount": 7,
+      "schemaTokens": 1832,
+      "instructionTokens": 337
+    },
+    {
+      "variant": "K2 Workbench",
+      "profile": "full",
+      "toolCount": 147,
+      "schemaTokens": 45417,
+      "instructionTokens": 554
+    },
+    {
+      "variant": "K2 before compact MCP",
+      "profile": "search",
+      "toolCount": 6,
+      "schemaTokens": 1652,
+      "instructionTokens": 962
+    },
+    {
+      "variant": "K2 before compact MCP",
+      "profile": "full",
+      "toolCount": 146,
+      "schemaTokens": 45318,
+      "instructionTokens": 997
+    }
+  ],
+  "results": [
+    {
+      "scenario": "full saved asset report",
+      "variant": "stock rust-uasset CLI",
+      "medianMs": 17.54,
+      "p95Ms": 18.68,
+      "medianInputTokens": 37,
+      "medianOutputTokens": 312,
+      "medianTotalTokens": 349,
+      "calls": 1
+    },
+    {
+      "scenario": "full saved asset report",
+      "variant": "K2 Rust CLI",
+      "medianMs": 17.67,
+      "p95Ms": 18.4,
+      "medianInputTokens": 40,
+      "medianOutputTokens": 312,
+      "medianTotalTokens": 352,
+      "calls": 1
+    },
+    {
+      "scenario": "full saved asset report",
+      "variant": "K2 MCP offline reader",
+      "medianMs": 26.18,
+      "p95Ms": 27.69,
+      "medianInputTokens": 49,
+      "medianOutputTokens": 312,
+      "medianTotalTokens": 361,
+      "calls": 1
+    },
+    {
+      "scenario": "live EventGraph, same explanation",
+      "variant": "stock unreal-mcp",
+      "medianMs": 17.86,
+      "p95Ms": 27.78,
+      "medianInputTokens": 30,
+      "medianOutputTokens": 139,
+      "medianTotalTokens": 169,
+      "calls": 1
+    },
+    {
+      "scenario": "live EventGraph, same explanation",
+      "variant": "K2 Workbench",
+      "medianMs": 21.2,
+      "p95Ms": 27.32,
+      "medianInputTokens": 30,
+      "medianOutputTokens": 139,
+      "medianTotalTokens": 169,
+      "calls": 1
+    },
+    {
+      "scenario": "saved EventGraph, compact pins",
+      "variant": "K2 Rust CLI",
+      "medianMs": 18.36,
+      "p95Ms": 19.43,
+      "medianInputTokens": 47,
+      "medianOutputTokens": 2211,
+      "medianTotalTokens": 2258,
+      "calls": 1
+    },
+    {
+      "scenario": "saved EventGraph, compact pins",
+      "variant": "K2 MCP offline reader",
+      "medianMs": 26.57,
+      "p95Ms": 28.55,
+      "medianInputTokens": 51,
+      "medianOutputTokens": 2211,
+      "medianTotalTokens": 2262,
+      "calls": 1
+    },
+    {
+      "scenario": "compact MCP: first auto read",
+      "variant": "K2 before compact MCP",
+      "medianMs": 38.71,
+      "p95Ms": 42.78,
+      "medianInputTokens": 24,
+      "medianOutputTokens": 1382,
+      "medianTotalTokens": 1406,
+      "calls": 1
+    },
+    {
+      "scenario": "compact MCP: first auto read",
+      "variant": "K2 compact MCP",
+      "medianMs": 34.25,
+      "p95Ms": 45.24,
+      "medianInputTokens": 24,
+      "medianOutputTokens": 614,
+      "medianTotalTokens": 638,
+      "calls": 1
+    },
+    {
+      "scenario": "compact MCP: first disk summary",
+      "variant": "K2 before compact MCP",
+      "medianMs": 53.33,
+      "p95Ms": 61.34,
+      "medianInputTokens": 28,
+      "medianOutputTokens": 1328,
+      "medianTotalTokens": 1356,
+      "calls": 1
+    },
+    {
+      "scenario": "compact MCP: first disk summary",
+      "variant": "K2 compact MCP",
+      "medianMs": 52.98,
+      "p95Ms": 65.82,
+      "medianInputTokens": 28,
+      "medianOutputTokens": 497,
+      "medianTotalTokens": 525,
+      "calls": 1
+    },
+    {
+      "scenario": "compact MCP: first focused read",
+      "variant": "K2 before compact MCP",
+      "medianMs": 35.07,
+      "p95Ms": 45.26,
+      "medianInputTokens": 34,
+      "medianOutputTokens": 148,
+      "medianTotalTokens": 182,
+      "calls": 1
+    },
+    {
+      "scenario": "compact MCP: first focused read",
+      "variant": "K2 compact MCP",
+      "medianMs": 35.09,
+      "p95Ms": 45.5,
+      "medianInputTokens": 34,
+      "medianOutputTokens": 110,
+      "medianTotalTokens": 144,
+      "calls": 1
+    },
+    {
+      "scenario": "compact MCP: repeated unchanged read",
+      "variant": "K2 before compact MCP",
+      "medianMs": 16.56,
+      "p95Ms": 17.18,
+      "medianInputTokens": 28,
+      "medianOutputTokens": 29,
+      "medianTotalTokens": 57,
+      "calls": 1
+    },
+    {
+      "scenario": "compact MCP: repeated unchanged read",
+      "variant": "K2 compact MCP",
+      "medianMs": 16.51,
+      "p95Ms": 17.29,
+      "medianInputTokens": 28,
+      "medianOutputTokens": 10,
+      "medianTotalTokens": 38,
+      "calls": 1
+    },
+    {
+      "scenario": "compact MCP: edit duplicate title by neighbor",
+      "variant": "K2 before compact MCP",
+      "medianMs": 35.82,
+      "p95Ms": 87.48,
+      "medianInputTokens": 70,
+      "medianOutputTokens": 13,
+      "medianTotalTokens": 83,
+      "calls": 1
+    },
+    {
+      "scenario": "compact MCP: edit duplicate title by neighbor",
+      "variant": "K2 compact MCP",
+      "medianMs": 35.85,
+      "p95Ms": 61.27,
+      "medianInputTokens": 46,
+      "medianOutputTokens": 1,
+      "medianTotalTokens": 47,
+      "calls": 1
+    },
+    {
+      "scenario": "compact MCP: focused read and verified save",
+      "variant": "K2 before compact MCP",
+      "medianMs": 97.03,
+      "p95Ms": 106.46,
+      "medianInputTokens": 96,
+      "medianOutputTokens": 161,
+      "medianTotalTokens": 257,
+      "calls": 2
+    },
+    {
+      "scenario": "compact MCP: focused read and verified save",
+      "variant": "K2 compact MCP",
+      "medianMs": 99.5,
+      "p95Ms": 127.71,
+      "medianInputTokens": 74,
+      "medianOutputTokens": 111,
+      "medianTotalTokens": 185,
+      "calls": 2
+    },
+    {
+      "scenario": "verified scalar edit and replay",
+      "variant": "K2 already applied",
+      "medianMs": 16.78,
+      "p95Ms": 34.63,
+      "medianInputTokens": 68,
+      "medianOutputTokens": 17,
+      "medianTotalTokens": 85,
+      "calls": 1
+    },
+    {
+      "scenario": "verified scalar edit and replay",
+      "variant": "K2 applies and saves",
+      "medianMs": 33.1,
+      "p95Ms": 54.03,
+      "medianInputTokens": 68,
+      "medianOutputTokens": 13,
+      "medianTotalTokens": 81,
+      "calls": 1
+    },
+    {
+      "scenario": "edit two dependent Blueprints",
+      "variant": "K2 one multi-asset patch",
+      "medianMs": 40.65,
+      "p95Ms": 52.43,
+      "medianInputTokens": 115,
+      "medianOutputTokens": 13,
+      "medianTotalTokens": 128,
+      "calls": 1
+    },
+    {
+      "scenario": "edit two dependent Blueprints",
+      "variant": "K2 separate patches",
+      "medianMs": 65.62,
+      "p95Ms": 81.8,
+      "medianInputTokens": 136,
+      "medianOutputTokens": 26,
+      "medianTotalTokens": 162,
+      "calls": 2
+    },
+    {
+      "scenario": "saved pin read in an open MCP session",
+      "variant": "K2 warm Rust worker",
+      "medianMs": 1.58,
+      "p95Ms": 2.18,
+      "medianInputTokens": 63,
+      "medianOutputTokens": 342,
+      "medianTotalTokens": 405,
+      "calls": 1
+    },
+    {
+      "scenario": "saved pin read in an open MCP session",
+      "variant": "K2 launches Rust per call",
+      "medianMs": 18.18,
+      "p95Ms": 19.01,
+      "medianInputTokens": 63,
+      "medianOutputTokens": 342,
+      "medianTotalTokens": 405,
+      "calls": 1
+    },
+    {
+      "scenario": "verify a repeated edit in an open MCP session",
+      "variant": "K2 warm Rust worker",
+      "medianMs": 16.73,
+      "p95Ms": 34.36,
+      "medianInputTokens": 57,
+      "medianOutputTokens": 17,
+      "medianTotalTokens": 74,
+      "calls": 1
+    },
+    {
+      "scenario": "verify a repeated edit in an open MCP session",
+      "variant": "K2 launches Rust per call",
+      "medianMs": 33.23,
+      "p95Ms": 49.8,
+      "medianInputTokens": 57,
+      "medianOutputTokens": 17,
+      "medianTotalTokens": 74,
+      "calls": 1
+    },
+    {
+      "scenario": "one literal edit, 12 Print String nodes",
+      "variant": "K2 focused verification",
+      "medianMs": 33.88,
+      "p95Ms": 68.08,
+      "medianInputTokens": 95,
+      "medianOutputTokens": 13,
+      "medianTotalTokens": 108,
+      "calls": 1
+    },
+    {
+      "scenario": "one literal edit, 12 Print String nodes",
+      "variant": "K2 full verification",
+      "medianMs": 38.38,
+      "p95Ms": 55.31,
+      "medianInputTokens": 99,
+      "medianOutputTokens": 13,
+      "medianTotalTokens": 112,
+      "calls": 1
+    },
+    {
+      "scenario": "two literal edits, 12 Print String nodes",
+      "variant": "K2 one batch",
+      "medianMs": 35.79,
+      "p95Ms": 56.37,
+      "medianInputTokens": 130,
+      "medianOutputTokens": 13,
+      "medianTotalTokens": 143,
+      "calls": 1
+    },
+    {
+      "scenario": "two literal edits, 12 Print String nodes",
+      "variant": "K2 separate calls",
+      "medianMs": 75.08,
+      "p95Ms": 96.51,
+      "medianInputTokens": 177,
+      "medianOutputTokens": 26,
+      "medianTotalTokens": 203,
+      "calls": 2
+    },
+    {
+      "scenario": "one literal edit, 240 Print String nodes",
+      "variant": "K2 focused verification",
+      "medianMs": 141.82,
+      "p95Ms": 167.11,
+      "medianInputTokens": 95,
+      "medianOutputTokens": 13,
+      "medianTotalTokens": 108,
+      "calls": 1
+    },
+    {
+      "scenario": "one literal edit, 240 Print String nodes",
+      "variant": "K2 full verification",
+      "medianMs": 237.09,
+      "p95Ms": 255.77,
+      "medianInputTokens": 99,
+      "medianOutputTokens": 13,
+      "medianTotalTokens": 112,
+      "calls": 1
+    },
+    {
+      "scenario": "two literal edits, 240 Print String nodes",
+      "variant": "K2 one batch",
+      "medianMs": 154.25,
+      "p95Ms": 175.17,
+      "medianInputTokens": 130,
+      "medianOutputTokens": 13,
+      "medianTotalTokens": 143,
+      "calls": 1
+    },
+    {
+      "scenario": "two literal edits, 240 Print String nodes",
+      "variant": "K2 separate calls",
+      "medianMs": 310.35,
+      "p95Ms": 328.81,
+      "medianInputTokens": 177,
+      "medianOutputTokens": 26,
+      "medianTotalTokens": 203,
+      "calls": 2
+    },
+    {
+      "scenario": "focused Blueprint read in an open editor",
+      "variant": "K2 Workbench",
+      "medianMs": 16.41,
+      "p95Ms": 16.79,
+      "medianInputTokens": 38,
+      "medianOutputTokens": 115,
+      "medianTotalTokens": 153,
+      "calls": 1
+    },
+    {
+      "scenario": "full edit cycle, target node known",
+      "variant": "stock unreal-mcp",
+      "medianMs": 121.27,
+      "p95Ms": 185.28,
+      "medianInputTokens": 177,
+      "medianOutputTokens": 886,
+      "medianTotalTokens": 1063,
+      "calls": 5
+    },
+    {
+      "scenario": "full edit cycle, target node known",
+      "variant": "K2 explicit pin detail",
+      "medianMs": 105.65,
+      "p95Ms": 155.22,
+      "medianInputTokens": 156,
+      "medianOutputTokens": 622,
+      "medianTotalTokens": 778,
+      "calls": 3
+    },
+    {
+      "scenario": "full edit cycle, target node known",
+      "variant": "K2 automatic pin lookup",
+      "medianMs": 108.17,
+      "p95Ms": 137.15,
+      "medianInputTokens": 136,
+      "medianOutputTokens": 361,
+      "medianTotalTokens": 497,
+      "calls": 3
+    },
+    {
+      "scenario": "full edit cycle, target node known",
+      "variant": "K2 verified save",
+      "medianMs": 86.01,
+      "p95Ms": 114.24,
+      "medianInputTokens": 98,
+      "medianOutputTokens": 124,
+      "medianTotalTokens": 222,
+      "calls": 2
+    },
+    {
+      "scenario": "full edit cycle, target node known",
+      "variant": "K2 title and known old value",
+      "medianMs": 83.15,
+      "p95Ms": 100.51,
+      "medianInputTokens": 71,
+      "medianOutputTokens": 13,
+      "medianTotalTokens": 84,
+      "calls": 1
+    },
+    {
+      "scenario": "full edit cycle, target node known",
+      "variant": "K2 neighbor lookup, old value unknown",
+      "medianMs": 80.36,
+      "p95Ms": 139.96,
+      "medianInputTokens": 76,
+      "medianOutputTokens": 13,
+      "medianTotalTokens": 89,
+      "calls": 1
+    },
+    {
+      "scenario": "full edit cycle, start from graph summary",
+      "variant": "stock unreal-mcp",
+      "medianMs": 118.14,
+      "p95Ms": 124.59,
+      "medianInputTokens": 176,
+      "medianOutputTokens": 1875,
+      "medianTotalTokens": 2051,
+      "calls": 5
+    },
+    {
+      "scenario": "full edit cycle, start from graph summary",
+      "variant": "K2 explicit pin detail",
+      "medianMs": 130.56,
+      "p95Ms": 173.42,
+      "medianInputTokens": 180,
+      "medianOutputTokens": 1236,
+      "medianTotalTokens": 1417,
+      "calls": 4
+    },
+    {
+      "scenario": "full edit cycle, start from graph summary",
+      "variant": "K2 automatic pin lookup",
+      "medianMs": 97.21,
+      "p95Ms": 129.13,
+      "medianInputTokens": 126,
+      "medianOutputTokens": 865,
+      "medianTotalTokens": 991,
+      "calls": 3
+    },
+    {
+      "scenario": "full edit cycle, start from graph summary",
+      "variant": "K2 verified save",
+      "medianMs": 88.13,
+      "p95Ms": 107.25,
+      "medianInputTokens": 88,
+      "medianOutputTokens": 628,
+      "medianTotalTokens": 716,
+      "calls": 2
+    },
+    {
+      "scenario": "full edit cycle, start from graph summary",
+      "variant": "K2 title and known old value",
+      "medianMs": 73.8,
+      "p95Ms": 104.63,
+      "medianInputTokens": 71,
+      "medianOutputTokens": 13,
+      "medianTotalTokens": 84,
+      "calls": 1
+    },
+    {
+      "scenario": "full edit cycle, start from graph summary",
+      "variant": "K2 neighbor lookup, old value unknown",
+      "medianMs": 80.48,
+      "p95Ms": 97.24,
+      "medianInputTokens": 76,
+      "medianOutputTokens": 13,
+      "medianTotalTokens": 89,
+      "calls": 1
+    },
+    {
+      "scenario": "full edit cycle, unique title",
+      "variant": "K2 verified save after focused read",
+      "medianMs": 91.12,
+      "p95Ms": 102.94,
+      "medianInputTokens": 95,
+      "medianOutputTokens": 115,
+      "medianTotalTokens": 210,
+      "calls": 2
+    },
+    {
+      "scenario": "full edit cycle, unique title",
+      "variant": "K2 direct title",
+      "medianMs": 77.85,
+      "p95Ms": 92.8,
+      "medianInputTokens": 65,
+      "medianOutputTokens": 13,
+      "medianTotalTokens": 78,
+      "calls": 1
+    },
+    {
+      "scenario": "first read of a saved graph in an MCP session, editor open",
+      "variant": "stock unreal-mcp live summary",
+      "medianMs": 15.72,
+      "p95Ms": 25.56,
+      "medianInputTokens": 37,
+      "medianOutputTokens": 1400,
+      "medianTotalTokens": 1437,
+      "calls": 1
+    },
+    {
+      "scenario": "first read of a saved graph in an MCP session, editor open",
+      "variant": "K2 disk summary",
+      "medianMs": 52.19,
+      "p95Ms": 59.02,
+      "medianInputTokens": 28,
+      "medianOutputTokens": 498,
+      "medianTotalTokens": 526,
+      "calls": 1
+    },
+    {
+      "scenario": "first read of a saved graph in an MCP session, editor open",
+      "variant": "K2 disk pins",
+      "medianMs": 51.91,
+      "p95Ms": 60.57,
+      "medianInputTokens": 32,
+      "medianOutputTokens": 2222,
+      "medianTotalTokens": 2254,
+      "calls": 1
+    },
+    {
+      "scenario": "first read of a saved graph in an MCP session, editor open",
+      "variant": "K2 unified auto",
+      "medianMs": 35.58,
+      "p95Ms": 46.56,
+      "medianInputTokens": 24,
+      "medianOutputTokens": 615,
+      "medianTotalTokens": 639,
+      "calls": 1
+    },
+    {
+      "scenario": "repeat saved graph read, unchanged",
+      "variant": "stock unreal-mcp live summary",
+      "medianMs": 14.4,
+      "p95Ms": 16.2,
+      "medianInputTokens": 37,
+      "medianOutputTokens": 1461,
+      "medianTotalTokens": 1498,
+      "calls": 1
+    },
+    {
+      "scenario": "repeat saved graph read, unchanged",
+      "variant": "K2 offline reader, uncached",
+      "medianMs": 2.56,
+      "p95Ms": 2.76,
+      "medianInputTokens": 51,
+      "medianOutputTokens": 2276,
+      "medianTotalTokens": 2327,
+      "calls": 1
+    },
+    {
+      "scenario": "repeat saved graph read, unchanged",
+      "variant": "K2 unified auto",
+      "medianMs": 13.88,
+      "p95Ms": 17.12,
+      "medianInputTokens": 24,
+      "medianOutputTokens": 10,
+      "medianTotalTokens": 34,
+      "calls": 1
+    },
+    {
+      "scenario": "repeat saved graph read, unchanged",
+      "variant": "K2 unified disk, absolute path",
+      "medianMs": 1.77,
+      "p95Ms": 2.18,
+      "medianInputTokens": 49,
+      "medianOutputTokens": 10,
+      "medianTotalTokens": 59,
+      "calls": 1
+    },
+    {
+      "scenario": "repeat live graph read, unchanged",
+      "variant": "stock unreal-mcp live summary",
+      "medianMs": 16.22,
+      "p95Ms": 16.6,
+      "medianInputTokens": 37,
+      "medianOutputTokens": 1461,
+      "medianTotalTokens": 1498,
+      "calls": 1
+    },
+    {
+      "scenario": "repeat live graph read, unchanged",
+      "variant": "K2 unified live",
+      "medianMs": 16.82,
+      "p95Ms": 17.07,
+      "medianInputTokens": 28,
+      "medianOutputTokens": 10,
+      "medianTotalTokens": 38,
+      "calls": 1
+    },
+    {
+      "scenario": "repeat live graph read, one unsaved pin changed",
+      "variant": "stock unreal-mcp live summary",
+      "medianMs": 16.23,
+      "p95Ms": 17,
+      "medianInputTokens": 37,
+      "medianOutputTokens": 1399,
+      "medianTotalTokens": 1436,
+      "calls": 1
+    },
+    {
+      "scenario": "repeat live graph read, one unsaved pin changed",
+      "variant": "K2 unified auto",
+      "medianMs": 17.01,
+      "p95Ms": 17.26,
+      "medianInputTokens": 24,
+      "medianOutputTokens": 110,
+      "medianTotalTokens": 134,
+      "calls": 1
+    },
+    {
+      "scenario": "repeat saved graph read, one saved pin changed",
+      "variant": "K2 offline reader, uncached",
+      "medianMs": 2.34,
+      "p95Ms": 2.85,
+      "medianInputTokens": 51,
+      "medianOutputTokens": 2274,
+      "medianTotalTokens": 2325,
+      "calls": 1
+    },
+    {
+      "scenario": "repeat saved graph read, one saved pin changed",
+      "variant": "K2 disk pins",
+      "medianMs": 28.07,
+      "p95Ms": 33.51,
+      "medianInputTokens": 32,
+      "medianOutputTokens": 51,
+      "medianTotalTokens": 83,
+      "calls": 1
+    },
+    {
+      "scenario": "repeat saved graph read, one saved pin changed",
+      "variant": "K2 disk summary",
+      "medianMs": 26.66,
+      "p95Ms": 30.71,
+      "medianInputTokens": 28,
+      "medianOutputTokens": 105,
+      "medianTotalTokens": 133,
+      "calls": 1
+    },
+    {
+      "scenario": "repeat saved graph read, one saved pin changed",
+      "variant": "K2 unified auto",
+      "medianMs": 13.37,
+      "p95Ms": 18.49,
+      "medianInputTokens": 24,
+      "medianOutputTokens": 109,
+      "medianTotalTokens": 133,
+      "calls": 1
+    },
+    {
+      "scenario": "known pin: change default, compile and save",
+      "variant": "stock unreal-mcp",
+      "medianMs": 82.56,
+      "p95Ms": 92.39,
+      "medianInputTokens": 100,
+      "medianOutputTokens": 64,
+      "medianTotalTokens": 164,
+      "calls": 3
+    },
+    {
+      "scenario": "known pin: change default, compile and save",
+      "variant": "K2 compact patch",
+      "medianMs": 74.53,
+      "p95Ms": 88.97,
+      "medianInputTokens": 73,
+      "medianOutputTokens": 142,
+      "medianTotalTokens": 215,
+      "calls": 1
+    },
+    {
+      "scenario": "inspect pin, change default, compile and save",
+      "variant": "stock unreal-mcp",
+      "medianMs": 103.77,
+      "p95Ms": 112.14,
+      "medianInputTokens": 142,
+      "medianOutputTokens": 1426,
+      "medianTotalTokens": 1568,
+      "calls": 4
+    },
+    {
+      "scenario": "inspect pin, change default, compile and save",
+      "variant": "K2 compact patch",
+      "medianMs": 96.45,
+      "p95Ms": 127.48,
+      "medianInputTokens": 111,
+      "medianOutputTokens": 510,
+      "medianTotalTokens": 620,
+      "calls": 2
+    }
+  ],
+  "engine": "5.6.1",
+  "smokeChecks": [
+    "preview leaves saved bytes unchanged",
+    "stale patch refused",
+    "graph-context node search",
+    "compact live and disk rows match the previous named fields",
+    "format json preserves the previous response including revisions",
+    "direct setter rejects ambiguity and conflicting selectors",
+    "direct setter verifies replays and honors exact expected values",
+    "guarded repeat verifies saved data without compiling or rewriting its file; stale revision still fails",
+    "bad second asset and duplicate Blueprint paths are rejected before saving",
+    "child-first batch compiles inheritance and preserves a renamed parent function argument on its call",
+    "mixed batch verifies both unchanged and written packages",
+    "warm Rust worker handles an error, concurrent reads and the current value after a write",
+    "both neighbor constraints resolve across two incoming and one outgoing K2 reroutes",
+    "wrong endpoints, real intervening nodes, ambiguity, and a failed second operation leave saved bytes unchanged",
+    "scalar edit sends only the selected pin receipt and independently detects a wrong saved value",
+    "explicit full and automatic structural fallback verify complete disk graphs",
+    "same-named copy cannot replace the configured K2 project",
+    "an earlier saved package is superseded after a newer write, and replay uses the original operation receipt",
+    "live and disk expose the same node ID and edit base; a superseded edit base is rejected",
+    "default search profile edits a named pin from the compact editor read via dispatch",
+    "unknown node or pin is rejected before any save and missing pins list the target node's pins",
+    "named link endpoints resolve on both sides",
+    "a disk summary revision protects a named patch",
+    "default patch reports verified save without graph snapshots or a follow-up read",
+    "verification failure after a successful save reports the saved state",
+    "ambiguous title and incorrect old value refused before save",
+    "duplicate title and exact old value select the intended node",
+    "predecessor title and successor ID select the same intended duplicate",
+    "wrong pin, wrong direction, ambiguous neighbor and malformed selector leave saved bytes unchanged",
+    "unique display title resolves directly and the saved value is verified",
+    "unified read visible in search without enable calls",
+    "absolute and Unreal paths share a baseline",
+    "unknown base and explicit snapshot return a full view",
+    "forced disk ignores unsaved changes",
+    "first auto read contains the same node fields as the stock summary",
+    "auto stays on the editor view across a save and explicit disk reads",
+    "historical disk revision survives multiple saves",
+    "an explicit disk revision automatically selects the disk view",
+    "an evicted live revision yields a fresh snapshot",
+    "the same spaced node title finds PrintString in both sources",
+    "default disk summary retains connections and values without patch addresses",
+    "disk summary and disk pin cursors are independent",
+    "offline auto resolves /Game and absolute paths; forced live reports the missing editor"
+  ],
+  "verificationPayloadBytes": {
+    "focused": 823,
+    "full": 796031
+  },
+  "architecture": {
+    "stage": 2,
+    "internalNodes": 1,
+    "internalBytes": 822
+  }
+}
