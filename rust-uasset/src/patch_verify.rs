@@ -13,6 +13,8 @@ pub(crate) struct SavedPackage {
     package: String,
     graphs: Vec<Graph>,
     saved_revision: Option<String>,
+    #[serde(default)]
+    metadata: Vec<SavedMetadata>,
 }
 
 #[derive(Serialize)]
@@ -22,8 +24,18 @@ pub(crate) struct PackageVerification {
     revision: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     changes: Vec<GraphChanges>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    metadata: Vec<SavedMetadata>,
     #[serde(flatten)]
     pub(crate) outcome: VerificationOutcome,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct SavedMetadata {
+    kind: String,
+    target: String,
+    field: String,
+    value: String,
 }
 
 #[derive(Serialize)]
@@ -183,6 +195,11 @@ pub(crate) fn verify_packages(
                 package: expected.package.clone(),
                 revision: expected.saved_revision.clone(),
                 changes,
+                metadata: if matches!(outcome, VerificationOutcome::Verified) {
+                    expected.metadata.clone()
+                } else {
+                    Vec::new()
+                },
                 outcome,
             }
         })
@@ -203,6 +220,7 @@ fn verify_package(expected: &SavedPackage) -> Result<Option<String>, String> {
     if package.package_path().is_empty() {
         package.path_hint = guess_package_path(&expected.file);
     }
+    verify_metadata(&package, expected)?;
     if expected.graphs.is_empty() {
         return Err(format!(
             "{}: no affected graphs were recorded",
@@ -358,6 +376,91 @@ fn verify_package(expected: &SavedPackage) -> Result<Option<String>, String> {
     Ok(None)
 }
 
+fn metadata_text(value: Option<&Value>) -> Option<String> {
+    match value? {
+        Value::Text(value) => Some(value.display()),
+        value => value.as_str().map(str::to_owned),
+    }
+}
+
+fn verify_metadata(package: &Package, expected: &SavedPackage) -> Result<(), String> {
+    let export = |path: &str| {
+        let name = path.rsplit(['.', ':']).next().unwrap_or_default();
+        package.exports.iter().enumerate().find_map(|(index, export)| {
+            (export.object_name == name && package.export_rel_path(index as i32 + 1) == path)
+                .then_some(index)
+        })
+    };
+    let asset_name = expected.package.rsplit('/').next().unwrap_or_default();
+    let mut blueprint = None;
+    for edit in &expected.metadata {
+        let context = format!("{} {} {}", expected.package, edit.kind, edit.target);
+        let missing = || format!("{context}: cannot read saved {}", edit.field);
+        let actual = match (edit.kind.as_str(), edit.field.as_str()) {
+            ("function", "category" | "access") => {
+                let graph = object::read_object(package, export(edit.target.as_str()).ok_or_else(missing)?);
+                let Some(Value::Array(nodes)) = graph.prop("Nodes") else {
+                    return Err(missing());
+                };
+                let mut entries = nodes
+                    .iter()
+                    .filter_map(Value::as_object)
+                    .filter(|&node| node > 0 && package.class_name(node) == "K2Node_FunctionEntry");
+                let entry_index = entries.next().ok_or_else(missing)?;
+                if entries.next().is_some() {
+                    return Err(missing());
+                }
+                let entry = object::read_object(package, (entry_index - 1) as usize);
+                if edit.field == "category" {
+                    metadata_text(entry.prop("MetaData").and_then(Value::as_struct).and_then(|value| value.get("Category")))
+                } else {
+                    match entry.prop("ExtraFlags").and_then(Value::as_i64).unwrap_or_default() & 0x000e0000 {
+                        0x00020000 => Some("public".into()),
+                        0x00040000 => Some("private".into()),
+                        0x00080000 => Some("protected".into()),
+                        _ => None,
+                    }
+                }
+            }
+            ("variable", "category" | "access") => {
+                let blueprint = match &mut blueprint {
+                    Some(blueprint) => blueprint,
+                    slot @ None => slot.insert(object::read_object(package, export(asset_name).ok_or_else(missing)?)),
+                };
+                let Some(Value::Array(variables)) = blueprint.prop("NewVariables") else {
+                    return Err(missing());
+                };
+                let variable = variables.iter().filter_map(Value::as_struct)
+                    .find(|var| var.get("VarName").and_then(Value::as_str) == Some(edit.target.as_str()))
+                    .ok_or_else(missing)?;
+                if edit.field == "category" {
+                    metadata_text(variable.get("Category"))
+                } else {
+                    let private = match variable.get("MetaDataArray") {
+                        Some(Value::Array(items)) => items.iter().filter_map(Value::as_struct)
+                            .find(|item| item.get("DataKey").and_then(Value::as_str) == Some("BlueprintPrivate")),
+                        None => None,
+                        _ => return Err(missing()),
+                    };
+                    match private {
+                        None => Some("public".into()),
+                        Some(item) if item.get("DataValue").and_then(Value::as_str) == Some("true") => Some("private".into()),
+                        Some(_) => None,
+                    }
+                }
+            }
+            _ => return Err(format!("{context}: unknown metadata field {}", edit.field)),
+        };
+        if actual.as_deref() != Some(edit.value.as_str()) {
+            return Err(format!(
+                "{context}: {} differs (expected {:?}, read {actual:?})",
+                edit.field, edit.value
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn verify_locals(
     package: &Package,
     package_name: &str,
@@ -506,6 +609,7 @@ mod tests {
             file: file.clone(),
             package: "/Game/WBP_AnimTest".into(),
             saved_revision: None,
+            metadata: vec![],
             graphs: vec![Graph {
                 path: "WBP_AnimTest:EventGraph".into(),
                 nodes: vec![],
@@ -547,6 +651,7 @@ mod tests {
             file,
             package: "/Game/WBP_AnimTest".into(),
             saved_revision: None,
+            metadata: vec![],
             graphs: vec![Graph {
                 path: "WBP_AnimTest:EventGraph".into(),
                 nodes: vec![Node {
@@ -577,6 +682,7 @@ mod tests {
             package: "/Game/Fixture".into(),
             graphs: vec![],
             saved_revision: Some(saved),
+            metadata: vec![],
         }];
         let report = verify_packages(&receipt).unwrap();
         assert!(

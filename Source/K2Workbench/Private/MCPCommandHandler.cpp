@@ -6968,6 +6968,8 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleListVariables(const TSharedPtr
 		Entry->SetBoolField(TEXT("instanceEditable"), (Desc.PropertyFlags & CPF_DisableEditOnInstance) == 0
 			&& (Desc.PropertyFlags & CPF_Edit) != 0);
 		Entry->SetBoolField(TEXT("blueprintReadOnly"), (Desc.PropertyFlags & CPF_BlueprintReadOnly) != 0);
+		const FName& PrivateKey = FBlueprintMetadata::MD_Private;
+		Entry->SetBoolField(TEXT("private"), Desc.HasMetaData(PrivateKey) && Desc.GetMetaData(PrivateKey) == TEXT("true"));
 		// Replication, because in a networked game it is the difference between a variable that
 		// works and one that works only on the machine that changed it. A server RPC that sets an
 		// unreplicated variable is the single most common multiplayer bug in Blueprints, and it

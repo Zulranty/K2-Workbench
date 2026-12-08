@@ -141,7 +141,7 @@ export function createCompactOperations({ bridge, jsonResult, errorResult, saved
     ["set", { tool: "k2_set_pin" }],
     ["patch", {
       tool: "k2_apply_blueprint_patch",
-      description: 'Edit a Blueprint. Wire splice: ["insert",out,in,newIn,newOut]. Close a simple chain: ["delete",node,"reconnect"].',
+      description: 'Edit Blueprint graphs or member metadata. Wire splice: ["insert",out,in,newIn,newOut]. Close a simple chain: ["delete",node,"reconnect"].',
       singleDocs: { locals: [
         ["local", "name", "type", "default?"],
         ["rename-local", "name", "newName"],
@@ -150,6 +150,11 @@ export function createCompactOperations({ bridge, jsonResult, errorResult, saved
         ["remove-local", "name", "disconnect?"],
         ["get-local", "alias", "name"],
         ["set-local", "alias", "name"],
+      ], metadata: [
+        ["function-meta", "category", "UI"],
+        ["function-meta", "access", "public"],
+        ["variable-meta", "memberName", "category", "Internal"],
+        ["variable-meta", "memberName", "access", "private"],
       ], types: "int, vector, type[], type<set>, map<key,value>, actor:, object:, class:, softobject:, softclass:, interface:, enum:, struct:. Use a name or full asset path after :." },
     }],
     ["bp", { tool: "unreal_create_blueprint", finish: ({ path, saved }) => jsonResult({ path, saved }) }],

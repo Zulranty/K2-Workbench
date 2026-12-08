@@ -3567,10 +3567,9 @@ register(
       "\n\n" +
       "`type` is the same compact descriptor unreal_add_variable accepts - \"int\", \"object:SkeletalMesh[]\", " +
       "\"struct:TimerHandle\" - so a type read here can be pasted straight into a call that creates one.\n\n" +
-      "Absent means the ordinary value, never unknown: `instanceEditable`, `blueprintReadOnly` and `replicated` " +
-      "appear only when true, `category` only when it is not the default one, and **`defaultValue` appears only " +
-      "when it is not the type's zero** - no `defaultValue` means 0, False, \"\", None or () as the type dictates. On a real " +
-      "86-variable Blueprint that is 53 of the defaults and 44% of what the flags used to cost.",
+      "`instanceEditable`, `blueprintReadOnly` and `replicated` appear only when true. On updated editor builds, " +
+      "`private` follows the same rule and reports Blueprint Private. The default category is omitted. " +
+      "`defaultValue` appears only when it is not the type's zero (0, False, \"\", None or () as appropriate).",
     inputSchema: {
       path: z.string().describe('Blueprint path; /Game/UI/BP_Foo and /Game/UI/BP_Foo.BP_Foo both work.'),
       match: z

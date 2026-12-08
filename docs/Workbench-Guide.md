@@ -158,6 +158,17 @@ Function locals use the same `patch` rows as other graph edits.
 | Remove it | `["remove-local",name,"disconnect"?]` |
 | Add a Get or Set node | `["get-local",alias,name]` or `["set-local",alias,name]` |
 
+Use the function's graph row for function metadata and any existing graph row for Blueprint-declared member variables.
+
+```json
+[
+  ["UpdateIndicator", [["function-meta", "category", "UI"], ["function-meta", "access", "public"]]],
+  ["EventGraph", [["variable-meta", "bIndicatorActive", "category", "Internal"], ["variable-meta", "bIndicatorActive", "access", "private"]]]
+]
+```
+
+Function access accepts `public`, `protected`, or `private`. Member access accepts `public` or `private` and controls the Blueprint Private flag independently of Instance Editable. Use an empty category for Unreal's default category. A saved patch reports the metadata it verified against the package on disk.
+
 ```json
 {"op":"patch","args":{"path":"/Game/BP_Example","patch":[["UpdateCount",[["fn"],["local","Count","int","7"],["get-local","read","Count"],["set-local","write","Count"],["+","entry.then","write.execute"],["+","read.Count","write.Count"]]]],"save":true}}
 ```

@@ -438,9 +438,157 @@ bool FindCandidates(UBlueprint* Blueprint, const TArray<FGraphPatch>& Patches, T
 using FEditedGraphPins = TMap<const UEdGraph*, FGraphEditor::FEditedPins>;
 using FGraphNodeIdentities = TMap<const UEdGraph*, TSet<FString>>;
 
+struct FMetadataEdit
+{
+	FString Kind;
+	FString Target;
+	FString Field;
+	FString Value;
+};
+
+using FMetadataEdits = TMap<const UBlueprint*, TArray<FMetadataEdit>>;
+
+bool ApplyMetadata(UBlueprint& Blueprint, UEdGraph& Graph, const FOperation& Operation,
+	FMetadataEdits& Edits, bool& bChanged, FString& Error)
+{
+	const auto& Args = Operation.Tokens;
+	const bool bFunction = Args[0] == TEXT("function-meta");
+	const FString& Field = Args[bFunction ? 1 : 2];
+	FString Value = Args.Last();
+	const bool bCategory = Field == TEXT("category");
+	if ((!bCategory && Field != TEXT("access")) || Value.Contains(TEXT("\n")) || Value.Contains(TEXT("\r")))
+	{
+		Error = TEXT("Expected a category or access metadata value on one line");
+		return false;
+	}
+	if (bCategory)
+	{
+		Value.TrimStartAndEndInline();
+		if (Value.IsEmpty())
+		{
+			Value = UEdGraphSchema_K2::VR_DefaultCategory.ToString();
+		}
+	}
+
+	FString Target;
+	if (bFunction)
+	{
+		TArray<UK2Node_FunctionEntry*> Entries;
+		Graph.GetNodesOfClass(Entries);
+		if (!Blueprint.FunctionGraphs.Contains(&Graph) || Entries.Num() != 1 || !Entries[0]->IsEditable())
+		{
+			Error = TEXT("Function metadata requires an editable Blueprint-owned function graph");
+			return false;
+		}
+		UK2Node_FunctionEntry& Entry = *Entries[0];
+		Target = Graph.GetPathName(Blueprint.GetOutermost());
+		if (bCategory)
+		{
+			bChanged = Entry.MetaData.Category.ToString() != Value;
+			if (bChanged)
+			{
+				Entry.Modify();
+				Entry.MetaData.Category = FText::FromString(Value);
+			}
+		}
+		else
+		{
+			if (FBlueprintEditorUtils::IsInterfaceBlueprint(&Blueprint)
+				|| (Blueprint.ParentClass && Blueprint.ParentClass->FindFunctionByName(Graph.GetFName())))
+			{
+				Error = TEXT("Access cannot be changed on interface declarations or overridden functions");
+				return false;
+			}
+			int32 Access;
+			if (Value == TEXT("public")) Access = FUNC_Public;
+			else if (Value == TEXT("protected")) Access = FUNC_Protected;
+			else if (Value == TEXT("private")) Access = FUNC_Private;
+			else
+			{
+				Error = TEXT("Function access must be public, protected or private");
+				return false;
+			}
+
+			const int32 Flags = Entry.GetExtraFlags();
+			const int32 Updated = (Flags & ~static_cast<int32>(FUNC_AccessSpecifiers)) | Access;
+			bChanged = Flags != Updated;
+			if (bChanged)
+			{
+				Entry.Modify();
+				Entry.SetExtraFlags(Updated);
+			}
+		}
+	}
+	else
+	{
+		if (!IsPatchMemberName(Args[1]))
+		{
+			Error = TEXT("Expected the name of a Blueprint-declared member variable");
+			return false;
+		}
+		const FName VariableName(*Args[1]);
+		const int32 Index = FBlueprintEditorUtils::FindNewVariableIndex(&Blueprint, VariableName);
+		if (Index == INDEX_NONE)
+		{
+			Error = TEXT("Member variable is not declared by this Blueprint: ") + Args[1];
+			return false;
+		}
+		FBPVariableDescription& Variable = Blueprint.NewVariables[Index];
+		Target = Variable.VarName.ToString();
+		if (bCategory)
+		{
+			bChanged = Variable.Category.ToString() != Value;
+			if (bChanged)
+			{
+				Blueprint.Modify();
+				Variable.Category = FText::FromString(Value);
+			}
+		}
+		else
+		{
+			if (Value != TEXT("public") && Value != TEXT("private"))
+			{
+				Error = TEXT("Variable access must be public or private");
+				return false;
+			}
+			const auto& Key = FBlueprintMetadata::MD_Private;
+			const bool bPrivate = Value == TEXT("private");
+			const bool bHasPrivate = Variable.HasMetaData(Key);
+			bChanged = bPrivate ? !bHasPrivate || Variable.GetMetaData(Key) != TEXT("true") : bHasPrivate;
+			if (bChanged)
+			{
+				Blueprint.Modify();
+				if (bPrivate)
+				{
+					Variable.SetMetaData(Key, TEXT("true"));
+				}
+				else
+				{
+					Variable.RemoveMetaData(Key);
+				}
+			}
+		}
+	}
+
+	const FString Kind = bFunction ? TEXT("function") : TEXT("variable");
+	auto& BlueprintEdits = Edits.FindOrAdd(&Blueprint);
+	if (auto* Existing = BlueprintEdits.FindByPredicate([&](const FMetadataEdit& Edit)
+	{
+		return Edit.Kind == Kind && Edit.Target == Target && Edit.Field == Field;
+	}))
+	{
+		Existing->Value = MoveTemp(Value);
+	}
+	else
+	{
+		BlueprintEdits.Add({Kind, MoveTemp(Target), Field, MoveTemp(Value)});
+	}
+	return true;
+}
+
 bool ApplyGraphs(UBlueprint& Blueprint, const TArray<FGraphPatch>& Patches, const TArray<UBlueprint*>& Candidates,
 	TSet<UBlueprint*>& Touched, TSet<const UEdGraph*>& TouchedGraphs, TSet<const UEdGraph*>& LocalGraphs,
-	double Deadline, FString& Error, FPatchLocation& Location,
+	FMetadataEdits& MetadataEdits, double Deadline, FString& Error, FPatchLocation& Location,
 	FEditedGraphPins* EditedPins, FGraphNodeIdentities* BeforeNodes, bool bSkipUnchanged)
 {
 	bool bAssetChanged = false;
@@ -527,9 +675,19 @@ bool ApplyGraphs(UBlueprint& Blueprint, const TArray<FGraphPatch>& Patches, cons
 			Location.Operation = Index + 1;
 			const bool bSignature = IsSignatureOperation(Verb);
 			bool bOperationChanged = true;
-			const bool bApplied = Verb != TEXT("fn") && (bSignature
-				? ApplySignature(Blueprint, *Graph, Operation, Candidates, CandidateGraphs, Touched, TouchedGraphs, Error)
-				: Editor->Apply(Operation, Error, GraphPins, bSkipUnchanged ? &bOperationChanged : nullptr));
+			bool bApplied = false;
+			if (Verb == TEXT("function-meta") || Verb == TEXT("variable-meta"))
+			{
+				bApplied = ApplyMetadata(Blueprint, *Graph, Operation, MetadataEdits, bOperationChanged, Error);
+			}
+			else if (bSignature)
+			{
+				bApplied = ApplySignature(Blueprint, *Graph, Operation, Candidates, CandidateGraphs, Touched, TouchedGraphs, Error);
+			}
+			else if (Verb != TEXT("fn"))
+			{
+				bApplied = Editor->Apply(Operation, Error, GraphPins, bSkipUnchanged ? &bOperationChanged : nullptr);
+			}
 			if (bOperationChanged)
 			{
 				bGraphChanged = true;
@@ -579,10 +737,20 @@ bool ApplyGraphs(UBlueprint& Blueprint, const TArray<FGraphPatch>& Patches, cons
 	return true;
 }
 
-void ReloadUnsaved(const TArray<UPackage*>& Packages, FString& Error)
+void FinishUnsaved(const TArray<UPackage*>& Packages, const FString& Phase, FString& Error)
 {
 	if (IsRunningCommandlet() || Packages.IsEmpty())
 	{
+		return;
+	}
+	if (Phase == TEXT("save") && !Error.IsEmpty())
+	{
+		// Reloading modified live packages after a failed save can invalidate editor references.
+		for (UPackage* Package : Packages)
+		{
+			Package->SetDirtyFlag(true);
+		}
+		Error += TEXT(". Unsaved changes remain in the editor.");
 		return;
 	}
 	FText Message;
@@ -804,6 +972,7 @@ FString RunPatches(TConstArrayView<FK2BlueprintPatchRequest> Requests, bool bSav
 	TSet<UBlueprint*> Touched;
 	TSet<const UEdGraph*> TouchedGraphs;
 	TSet<const UEdGraph*> LocalGraphs;
+	FMetadataEdits MetadataEdits;
 	FEditedGraphPins EditedPins;
 	FGraphNodeIdentities BeforeNodes;
 	FPatchLocation Location;
@@ -811,7 +980,7 @@ FString RunPatches(TConstArrayView<FK2BlueprintPatchRequest> Requests, bool bSav
 	Phase = TEXT("apply");
 	for (const FPreparedPatch& Patch : Prepared)
 	{
-		if (!ApplyGraphs(*Patch.Blueprint, Patch.Patches, Patch.Candidates, Touched, TouchedGraphs, LocalGraphs, Deadline,
+		if (!ApplyGraphs(*Patch.Blueprint, Patch.Patches, Patch.Candidates, Touched, TouchedGraphs, LocalGraphs, MetadataEdits, Deadline,
 			Error, Location, bFocus ? &EditedPins : nullptr, bVerifyStructure ? &BeforeNodes : nullptr, bAllowUnchanged))
 		{
 			Failed = Patch.Blueprint->GetPathName();
@@ -952,6 +1121,20 @@ FString RunPatches(TConstArrayView<FK2BlueprintPatchRequest> Requests, bool bSav
 			Verification->SetStringField(TEXT("file"), Package.SaveFile);
 			Verification->SetStringField(TEXT("package"), OuterPackage->GetName());
 			Verification->SetArrayField(TEXT("graphs"), MoveTemp(Graphs));
+			if (const auto* Edits = MetadataEdits.Find(Package.Blueprint))
+			{
+				TArray<TSharedPtr<FJsonValue>> Facts;
+				for (const auto& Edit : *Edits)
+				{
+					const auto Fact = MakeShared<FJsonObject>();
+					Fact->SetStringField(TEXT("kind"), Edit.Kind);
+					Fact->SetStringField(TEXT("target"), Edit.Target);
+					Fact->SetStringField(TEXT("field"), Edit.Field);
+					Fact->SetStringField(TEXT("value"), Edit.Value);
+					Facts.Add(MakeShared<FJsonValueObject>(Fact));
+				}
+				Verification->SetArrayField(TEXT("metadata"), MoveTemp(Facts));
+			}
 			if (!Package.bChanged)
 			{
 				const FString Revision = ReadPackageRevision(Package.SaveFile);
@@ -1025,7 +1208,7 @@ FString RunPatches(TConstArrayView<FK2BlueprintPatchRequest> Requests, bool bSav
 			}
 		}
 	}
-	ReloadUnsaved(Unsaved, Error);
+	FinishUnsaved(Unsaved, Phase, Error);
 	if (!Error.IsEmpty())
 	{
 		SavedGraphs.RemoveAll([](const TSharedPtr<FJsonValue>& Graph)
@@ -1182,7 +1365,7 @@ FString UK2WorkbenchAssetLibrary::CompileBlueprintAsset(UBlueprint* Blueprint, b
 	}
 	if (!bSave || !Error.IsEmpty())
 	{
-		ReloadUnsaved({Blueprint->GetOutermost()}, Error);
+		FinishUnsaved({Blueprint->GetOutermost()}, Phase, Error);
 	}
 	return Result(Error, {MakeShared<FJsonValueObject>(Entry)}, {}, Phase);
 }

@@ -225,7 +225,7 @@ This check uses a size estimate. The gateway benchmark counts with `o200k_base`.
 | `minimal` | 4618 | twelve fixed tools for a small local model |
 | `core` | 13443 | the authoring spine |
 | `lazy` | 13758 | `core` plus deferred groups |
-| `full` | 51564 | everything |
+| `full` | 51537 | everything |
 <!-- costs:end -->
 
 The three flagship journeys — a bug, a feature and a change, each run from the sentence a person

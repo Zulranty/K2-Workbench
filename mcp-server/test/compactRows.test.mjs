@@ -49,6 +49,16 @@ test("nothing but the named flags is dropped", () => {
   assert.equal(out.someNewEngineFlag, false, "an unnamed flag is not this function's business");
 });
 
+test("Blueprint Private is independent of the variable category", () => {
+  const category = "Private | Core";
+  const privateVariable = compactVariable(variable({ category, private: true }));
+  const publicVariable = compactVariable(variable({ category, private: false }));
+  assert.equal(privateVariable.private, true);
+  assert.equal("private" in publicVariable, false);
+  assert.equal(privateVariable.category, category);
+  assert.equal(publicVariable.category, category);
+});
+
 test("a default that is the type's zero is dropped, and the tool says so", () => {
   // This reverses an earlier decision in this file, which read "a default of 0 is data, not an
   // absent field". That was right about the danger and wrong about the remedy: the danger is a
