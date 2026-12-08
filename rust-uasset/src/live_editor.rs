@@ -125,13 +125,13 @@ mod tests {
         let mut endpoint = Endpoint {
             protocol: PROTOCOL,
             pid: 821,
-            project: "E:/Work/Fixture/Example.uproject".into(),
+            project: "C:/Fixtures/Example.uproject".into(),
             pipe: format!(r"\\.\pipe\k2-workbench-asset-821-{}", "A".repeat(32)),
         };
-        assert!(endpoint.matches(Path::new(r"E:\Work\Fixture\Example.uproject")));
+        assert!(endpoint.matches(Path::new(r"C:\Fixtures\Example.uproject")));
         assert!(!endpoint.matches(Path::new("E:/Other/Fixture/Example.uproject")));
         endpoint.pid = 822;
-        assert!(!endpoint.matches(Path::new("E:/Work/Fixture/Example.uproject")));
+        assert!(!endpoint.matches(Path::new("C:/Fixtures/Example.uproject")));
         assert!(session_id("request-my-edit_2"));
         assert!(session_id("compile-nAMz2"));
         assert!(!session_id("request-../outside"));
