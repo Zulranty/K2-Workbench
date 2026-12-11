@@ -213,6 +213,8 @@ export interface BuildGraphResult {
   connectionsMade: number;
   pinDefaultsSet: number;
   functionLayoutMoved?: number;
+  nodesPlacedNearTheirConnections?: number;
+  positionedRefs?: string[];
   compile?: CompileBlueprintResult;
 }
 

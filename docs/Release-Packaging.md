@@ -11,7 +11,7 @@ Run the package script in PowerShell from the source checkout. Use the Unreal En
 ```powershell
 .\scripts\Package.ps1 -EngineRoot 'C:\Program Files\Epic Games\UE_5.6' `
   -Output '.\.build\ue56\K2Workbench' `
-  -Archive '.\.build\dist\K2Workbench-0.1.1-UE5.6.1-Win64.zip'
+  -Archive '.\.build\dist\K2Workbench-0.1.2-UE5.6.1-Win64.zip'
 ```
 
 For UE 5.8, use its engine path, output directory and archive name. `-Archive` creates an installable ZIP and a `.sha256` checksum. Debug symbols stay in the local build directory.

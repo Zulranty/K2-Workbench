@@ -397,7 +397,7 @@ fn verify_metadata(package: &Package, expected: &SavedPackage) -> Result<(), Str
         let context = format!("{} {} {}", expected.package, edit.kind, edit.target);
         let missing = || format!("{context}: cannot read saved {}", edit.field);
         let actual = match (edit.kind.as_str(), edit.field.as_str()) {
-            ("function", "category" | "access") => {
+            ("function", "category" | "access" | "description") => {
                 let graph = object::read_object(package, export(edit.target.as_str()).ok_or_else(missing)?);
                 let Some(Value::Array(nodes)) = graph.prop("Nodes") else {
                     return Err(missing());
@@ -411,18 +411,29 @@ fn verify_metadata(package: &Package, expected: &SavedPackage) -> Result<(), Str
                     return Err(missing());
                 }
                 let entry = object::read_object(package, (entry_index - 1) as usize);
-                if edit.field == "category" {
-                    metadata_text(entry.prop("MetaData").and_then(Value::as_struct).and_then(|value| value.get("Category")))
-                } else {
+                if edit.field == "access" {
                     match entry.prop("ExtraFlags").and_then(Value::as_i64).unwrap_or_default() & 0x000e0000 {
                         0x00020000 => Some("public".into()),
                         0x00040000 => Some("private".into()),
                         0x00080000 => Some("protected".into()),
                         _ => None,
                     }
+                } else {
+                    let metadata = match entry.prop("MetaData") {
+                        Some(value) => Some(value.as_struct().ok_or_else(missing)?),
+                        None => None,
+                    };
+                    if edit.field == "description" {
+                        match metadata.and_then(|value| value.get("ToolTip")) {
+                            Some(value) => metadata_text(Some(value)),
+                            None => Some(String::new()),
+                        }
+                    } else {
+                        metadata_text(metadata.and_then(|value| value.get("Category")))
+                    }
                 }
             }
-            ("variable", "category" | "access") => {
+            ("variable", "category" | "access" | "description") => {
                 let blueprint = match &mut blueprint {
                     Some(blueprint) => blueprint,
                     slot @ None => slot.insert(object::read_object(package, export(asset_name).ok_or_else(missing)?)),
@@ -436,16 +447,20 @@ fn verify_metadata(package: &Package, expected: &SavedPackage) -> Result<(), Str
                 if edit.field == "category" {
                     metadata_text(variable.get("Category"))
                 } else {
-                    let private = match variable.get("MetaDataArray") {
+                    let key = if edit.field == "description" { "tooltip" } else { "BlueprintPrivate" };
+                    let item = match variable.get("MetaDataArray") {
                         Some(Value::Array(items)) => items.iter().filter_map(Value::as_struct)
-                            .find(|item| item.get("DataKey").and_then(Value::as_str) == Some("BlueprintPrivate")),
+                            .find(|item| item.get("DataKey").and_then(Value::as_str)
+                                .is_some_and(|name| name.eq_ignore_ascii_case(key))),
                         None => None,
                         _ => return Err(missing()),
                     };
-                    match private {
-                        None => Some("public".into()),
-                        Some(item) if item.get("DataValue").and_then(Value::as_str) == Some("true") => Some("private".into()),
-                        Some(_) => None,
+                    match (edit.field.as_str(), item) {
+                        ("description", None) => Some(String::new()),
+                        ("description", Some(item)) => item.get("DataValue").and_then(Value::as_str).map(str::to_owned),
+                        (_, None) => Some("public".into()),
+                        (_, Some(item)) if item.get("DataValue").and_then(Value::as_str) == Some("true") => Some("private".into()),
+                        _ => None,
                     }
                 }
             }

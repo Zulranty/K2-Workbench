@@ -1,4 +1,5 @@
 #include "K2WorkbenchAssetLibrary.h"
+#include "MCPWidgetGuids.h"
 
 #include "BlueprintPatch.h"
 #include "Algo/Compare.h"
@@ -9,10 +10,12 @@
 #include "Dom/JsonObject.h"
 #include "EdGraphSchema_K2.h"
 #include "Editor.h"
+#include "Editor/Transactor.h"
 #include "Engine/Blueprint.h"
 #include "Engine/MemberReference.h"
 #include "HAL/FileManager.h"
 #include "Hash/Blake3.h"
+#include "K2Node_CreateDelegate.h"
 #include "K2Node_FunctionEntry.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Kismet2/CompilerResultsLog.h"
@@ -22,7 +25,7 @@
 #include "Misc/FileHelper.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
-#include "PackageTools.h"
+#include "ScopedTransaction.h"
 #include "Serialization/JsonSerializer.h"
 #include "UObject/SavePackage.h"
 #include "UObject/UObjectIterator.h"
@@ -100,6 +103,10 @@ TArray<FString> GraphIntent(const UEdGraph& Graph, bool bCheckLocals = false)
 		const FString Owner = Node->GetName();
 		Facts.Add(FString::Printf(TEXT("%s:%s:%d,%d"), *NodeIdentity(*Node), *Node->GetClass()->GetPathName(),
 			Node->NodePosX, Node->NodePosY));
+		if (const auto* Delegate = Cast<UK2Node_CreateDelegate>(Node))
+		{
+			Facts.Add(Owner + TEXT(":delegate:") + Delegate->GetFunctionName().ToString());
+		}
 		for (const auto* Field : MemberFields)
 		{
 			if (const auto* Reference = ReadMember(*Node, Field))
@@ -456,9 +463,10 @@ bool ApplyMetadata(UBlueprint& Blueprint, UEdGraph& Graph, const FOperation& Ope
 	const FString& Field = Args[bFunction ? 1 : 2];
 	FString Value = Args.Last();
 	const bool bCategory = Field == TEXT("category");
-	if ((!bCategory && Field != TEXT("access")) || Value.Contains(TEXT("\n")) || Value.Contains(TEXT("\r")))
+	const bool bDescription = Field == TEXT("description");
+	if (!bDescription && ((!bCategory && Field != TEXT("access")) || Value.Contains(TEXT("\n")) || Value.Contains(TEXT("\r"))))
 	{
-		Error = TEXT("Expected a category or access metadata value on one line");
+		Error = TEXT("Expected description, category, or access. Category and access must be on one line");
 		return false;
 	}
 	if (bCategory)
@@ -482,13 +490,15 @@ bool ApplyMetadata(UBlueprint& Blueprint, UEdGraph& Graph, const FOperation& Ope
 		}
 		UK2Node_FunctionEntry& Entry = *Entries[0];
 		Target = Graph.GetPathName(Blueprint.GetOutermost());
-		if (bCategory)
+		if (bCategory || bDescription)
 		{
-			bChanged = Entry.MetaData.Category.ToString() != Value;
+			FText& Text = bCategory ? Entry.MetaData.Category : Entry.MetaData.ToolTip;
+			const FString Current = Text.ToString();
+			bChanged = bCategory ? Current != Value : !Current.Equals(Value, ESearchCase::CaseSensitive);
 			if (bChanged)
 			{
 				Entry.Modify();
-				Entry.MetaData.Category = FText::FromString(Value);
+				Text = FText::FromString(Value);
 			}
 		}
 		else
@@ -542,6 +552,24 @@ bool ApplyMetadata(UBlueprint& Blueprint, UEdGraph& Graph, const FOperation& Ope
 			{
 				Blueprint.Modify();
 				Variable.Category = FText::FromString(Value);
+			}
+		}
+		else if (bDescription)
+		{
+			const FName& Key = FBlueprintMetadata::MD_Tooltip;
+			const bool bHasDescription = Variable.HasMetaData(Key);
+			bChanged = Value.IsEmpty() ? bHasDescription : !bHasDescription || !Variable.GetMetaData(Key).Equals(Value, ESearchCase::CaseSensitive);
+			if (bChanged)
+			{
+				Blueprint.Modify();
+				if (Value.IsEmpty())
+				{
+					Variable.RemoveMetaData(Key);
+				}
+				else
+				{
+					Variable.SetMetaData(Key, Value);
+				}
 			}
 		}
 		else
@@ -641,6 +669,8 @@ bool ApplyGraphs(UBlueprint& Blueprint, const TArray<FGraphPatch>& Patches, cons
 			Error = TEXT("Graph is missing or is not an editable K2 graph: ") + Patch.Name.ToString();
 			return false;
 		}
+		Blueprint.Modify(false);
+		Graph->Modify(false);
 		if (BeforeNodes && !BeforeNodes->Contains(Graph))
 		{
 			auto& Identities = BeforeNodes->Add(Graph);
@@ -686,7 +716,8 @@ bool ApplyGraphs(UBlueprint& Blueprint, const TArray<FGraphPatch>& Patches, cons
 			}
 			else if (Verb != TEXT("fn"))
 			{
-				bApplied = Editor->Apply(Operation, Error, GraphPins, bSkipUnchanged ? &bOperationChanged : nullptr);
+				bApplied = (Verb != TEXT("+") || Editor->PrepareInsertion(MakeArrayView(Patch.Operations).RightChop(Index), Error))
+					&& Editor->Apply(Operation, Error, GraphPins, bSkipUnchanged ? &bOperationChanged : nullptr);
 			}
 			if (bOperationChanged)
 			{
@@ -724,6 +755,11 @@ bool ApplyGraphs(UBlueprint& Blueprint, const TArray<FGraphPatch>& Patches, cons
 	}
 	for (const auto& Entry : Editors)
 	{
+		if (!Entry.Value->FinalizePastedDelegates(Error))
+		{
+			Location = {Entry.Key->GetName(), TEXT("paste")};
+			return false;
+		}
 		Entry.Value->FinishPlacement();
 		if (Entry.Value->HasLocalEdits()) LocalGraphs.Add(Entry.Key);
 		LocalGraphs.Append(Entry.Value->ChangedLocalGraphs());
@@ -737,32 +773,56 @@ bool ApplyGraphs(UBlueprint& Blueprint, const TArray<FGraphPatch>& Patches, cons
 	return true;
 }
 
-void FinishUnsaved(const TArray<UPackage*>& Packages, const FString& Phase, FString& Error)
+class FLiveAssetEdit
 {
-	if (IsRunningCommandlet() || Packages.IsEmpty())
+	TUniquePtr<FScopedTransaction> Transaction;
+	FGuid TransactionId;
+
+public:
+	bool Begin(FString& Error)
 	{
-		return;
+		if (IsRunningCommandlet()) return true;
+		if (!GEditor || !GEditor->CanTransact() || !GEditor->Trans || GEditor->IsTransactionActive() || GIsTransacting)
+		{
+			Error = TEXT("Cannot edit Blueprint packages without an independent editor transaction");
+			return false;
+		}
+		Transaction = MakeUnique<FScopedTransaction>(NSLOCTEXT("K2Workbench", "BlueprintAssetEdit", "MCP: Edit Blueprint Packages"));
+		TransactionId = GEditor->Trans->GetUndoContext(false).TransactionId;
+		if (TransactionId.IsValid()) return true;
+		Error = TEXT("Could not start the Blueprint edit transaction");
+		return false;
 	}
-	if (Phase == TEXT("save") && !Error.IsEmpty())
+
+	void Finish(const TArray<UPackage*>& Packages, const FString& Phase, FString& Error)
 	{
-		// Reloading modified live packages after a failed save can invalidate editor references.
+		Transaction.Reset();
+		if (!TransactionId.IsValid() || Packages.IsEmpty()) return;
+		if (Phase != TEXT("save"))
+		{
+			UTransactor* Undo = GEditor->Trans;
+			// An empty transaction may have been discarded. Verify the record before undoing any work.
+			const int32 Index = Undo ? Undo->FindTransactionIndex(TransactionId) : INDEX_NONE;
+			const FTransaction* Record = Index != INDEX_NONE ? Undo->GetTransaction(Index) : nullptr;
+			if (Record && !Record->HasExpired() && Undo->GetUndoContext().TransactionId == TransactionId)
+			{
+				if (GEditor->UndoTransaction(false)) return;
+			}
+			else if (!Packages.ContainsByPredicate([](const UPackage* Package) { return Package->IsDirty(); }))
+			{
+				return;
+			}
+			if (!Error.IsEmpty()) Error += TEXT("; ");
+			Error += TEXT("the editor could not undo this Blueprint edit");
+		}
+		// Once saving begins, undo could diverge from packages already written to disk.
 		for (UPackage* Package : Packages)
 		{
 			Package->SetDirtyFlag(true);
 		}
 		Error += TEXT(". Unsaved changes remain in the editor.");
-		return;
 	}
-	FText Message;
-	if (!UPackageTools::ReloadPackages(Packages, Message, EReloadPackagesInteractionMode::AssumePositive))
-	{
-		if (!Error.IsEmpty())
-		{
-			Error += TEXT("; ");
-		}
-		Error += TEXT("could not restore the editor packages from disk: ") + Message.ToString();
-	}
-}
+};
 TSharedRef<FJsonObject> AssetResult(const UBlueprint& Asset, bool bSuccess)
 {
 	const auto Entry = MakeShared<FJsonObject>();
@@ -779,6 +839,13 @@ bool IsCompiled(const UBlueprint& Asset)
 
 TSharedRef<FJsonObject> CompileOne(UBlueprint& Asset)
 {
+	FString Error;
+	if (!MCPWidgetGuids::Prepare(Asset, Error))
+	{
+		const auto Entry = AssetResult(Asset, false);
+		Entry->SetStringField(TEXT("error"), Error);
+		return Entry;
+	}
 	FCompilerResultsLog Log;
 	FKismetEditorUtilities::CompileBlueprint(&Asset, EBlueprintCompileOptions::SkipGarbageCollection | EBlueprintCompileOptions::SkipSave, &Log);
 	const auto Entry = AssetResult(Asset, Log.NumErrors == 0 && IsCompiled(Asset));
@@ -805,6 +872,7 @@ bool SaveOne(UBlueprint& Asset, const FString& File, FString& Details)
 	FSavePackageArgs SaveArgs;
 	SaveArgs.TopLevelFlags = RF_Public | RF_Standalone;
 	SaveArgs.Error = &Diagnostics;
+	SaveArgs.SaveFlags = SAVE_NoError;
 	const bool bSaved = UPackage::SavePackage(Asset.GetOutermost(), &Asset, *File, SaveArgs);
 	Details = Diagnostics.TrimStartAndEnd();
 	return bSaved;
@@ -965,6 +1033,8 @@ FString RunPatches(TConstArrayView<FK2BlueprintPatchRequest> Requests, bool bSav
 		RequestedPackages.Add(Package);
 		OrderedPackages.Add({Request.Blueprint});
 	}
+	FLiveAssetEdit LiveEdit;
+	if (!LiveEdit.Begin(Error)) return Result(Error, {}, {}, Phase);
 
 	const bool bVerifyStructure = bSave && bVerifySavedGraphs && Prepared.ContainsByPredicate(HasStructuralEdits);
 	const bool bFocus = bSave && bVerifySavedGraphs && bFocusSavedPins && !bVerifyStructure;
@@ -1208,7 +1278,7 @@ FString RunPatches(TConstArrayView<FK2BlueprintPatchRequest> Requests, bool bSav
 			}
 		}
 	}
-	FinishUnsaved(Unsaved, Phase, Error);
+	LiveEdit.Finish(Unsaved, Phase, Error);
 	if (!Error.IsEmpty())
 	{
 		SavedGraphs.RemoveAll([](const TSharedPtr<FJsonValue>& Graph)
@@ -1340,9 +1410,12 @@ FString UK2WorkbenchAssetLibrary::CompileBlueprintAsset(UBlueprint* Blueprint, b
 	{
 		return Result(TEXT("Expected a clean, saved Blueprint belonging to the project"));
 	}
-	const auto Entry = CompileOne(*Blueprint);
 	FString Error;
 	FString Phase = TEXT("compile");
+	FLiveAssetEdit LiveEdit;
+	if (!LiveEdit.Begin(Error)) return Result(Error, {}, {}, Phase);
+	Blueprint->Modify(false);
+	const auto Entry = CompileOne(*Blueprint);
 	if (!Entry->GetBoolField(TEXT("success")))
 	{
 		Error = TEXT("Blueprint compilation failed: ") + Blueprint->GetPathName();
@@ -1365,7 +1438,7 @@ FString UK2WorkbenchAssetLibrary::CompileBlueprintAsset(UBlueprint* Blueprint, b
 	}
 	if (!bSave || !Error.IsEmpty())
 	{
-		FinishUnsaved({Blueprint->GetOutermost()}, Phase, Error);
+		LiveEdit.Finish({Blueprint->GetOutermost()}, Phase, Error);
 	}
 	return Result(Error, {MakeShared<FJsonValueObject>(Entry)}, {}, Phase);
 }

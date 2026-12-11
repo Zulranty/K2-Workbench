@@ -102,6 +102,40 @@ try {
   assert(hasExecLink(r.a, r.b) && hasExecLink(r.b, r.c));
   assert.deepEqual(report.stages.closed, report.stages.fresh);
 
+  const automatic = await patch("Automatic", [
+    ["fn"], ["local", "Message", "string", "seed"], ...["A", "B", "Q"].map(callNode), ...["A", "B", "Q"].map(label),
+    ["+", "entry.then", "A.execute"], ["+", "A.then", "B.execute"],
+  ]);
+  const [before, after, detached] = ["A", "B", "Q"].map((tag) => find(automatic, tag));
+  const spliced = await patch("Automatic", [
+    ["get-local", "read", "Message"], ["set-local", "write", "Message"], callNode("I"), label("I"),
+    ["+", "read.Message", "write.Message"], ["+", "I.then", `${after.name}.execute`],
+    ["+", "write.then", "I.execute"], ["+", `${before.name}.then`, "write.execute"],
+  ]);
+  report.stages.automatic = { before: record(automatic), after: record(spliced) };
+  const updatedAfter = find(spliced, "B");
+  const middleNode = find(spliced, "I");
+  const read = spliced.nodes.find((node) => node.class.endsWith("K2Node_VariableGet"));
+  const write = spliced.nodes.find((node) => node.class.endsWith("K2Node_VariableSet"));
+  assert(read && write && middleNode && updatedAfter);
+  assert(before.x < write.x && write.x < middleNode.x && middleNode.x < updatedAfter.x);
+  assert.equal(write.y, before.y);
+  assert.equal(middleNode.y, before.y);
+  assert(updatedAfter.x > after.x);
+  assert(hasExecLink(find(spliced, "A"), write) && hasExecLink(write, middleNode) && hasExecLink(middleNode, updatedAfter));
+  const valueInput = write.pins.find((pin) => pin.name === "Message");
+  assert(valueInput && read.pins.some((pin) => pin.links.some((link) => link.pin === valueInput.id)));
+  assert(read.x < write.x && write.x - read.x < 480 && Math.abs(read.y - write.y) < 360);
+  assert.deepEqual(xy(find(spliced, "Q")), xy(detached));
+
+  const assetFile = join(root, "Content", asset.slice("/Game/".length) + ".uasset");
+  const beforeRejected = await readFile(assetFile);
+  await assert.rejects(() => bridge.send("k2_apply_blueprint_patch", {
+    path: asset, save: true, patch: JSON.stringify([["Automatic", [callNode("Incomplete"),
+      ["+", `${before.name}.then`, "Incomplete.execute"]]]]),
+  }), /Cannot connect/i);
+  assert.deepEqual(await readFile(assetFile), beforeRejected);
+
   const slack = forward + 96;
   await moveAndSave(graph, [[r.b, b.x + slack, b.y], [r.c, c.x + slack, c.y]]);
   const roomy = await patch(graph, insert);
@@ -150,6 +184,90 @@ try {
   assert.deepEqual(xy(find(branched, "A")), xy(upstream));
   report.stages.branches = { shifted: branchShift, before: record(branches), after: record(branched) };
 
+  const aiGraph = "AiLayout";
+  const aiSeed = await patch(aiGraph, [
+    ["fn"], ["local", "Message", "string", "text"], ["get-local", "read", "Message"], ["branch", "gate"],
+    ...["A", "T", "F"].map(callNode), ...["A", "T"].map(label),
+    ["+", "entry.then", "A.execute"], ["+", "A.then", "gate.execute"],
+    ["+", "gate.then", "T.execute"], ["+", "gate.else", "F.execute"], ["+", "read.Message", "F.InString"],
+  ]);
+  const geometry = async (nodes) => (await call("snapshot", { asset, graphs: [aiGraph], mode: "geometry", ...(nodes && { nodes }) })).graphs[0];
+  const aiBefore = await geometry();
+  const aiEntry = aiBefore.positions.find((node) => node.type === "K2Node_FunctionEntry");
+  const aiGate = aiBefore.positions.find((node) => node.type === "K2Node_IfThenElse");
+  const aiGet = aiBefore.positions.find((node) => node.type === "K2Node_VariableGet");
+  assert(aiEntry && aiGate && aiGet && aiBefore.edges.length === 5);
+  const aiFalse = aiBefore.edges.find(([id, , , inPin]) => id === aiGet.id && inPin)?.[2];
+  const aiFirst = find(aiSeed, "A").id;
+  const aiTrue = find(aiSeed, "T").id;
+  const focus = await geometry([aiGate.id]);
+  assert(focus.positions.some((node) => node.id === aiGate.id && !node.boundary));
+  assert(focus.positions.some((node) => node.id === aiFalse && node.boundary));
+  assert(!focus.positions.some((node) => node.id === aiGet.id));
+  assert.equal(focus.revision, aiBefore.revision);
+  assert(aiGate.width > 0 && aiGate.pins.some((pin) => pin[1] === "execute" && pin[3] === "exec" && pin[5] > 0));
+
+  const plan = {
+    base: aiBefore.revision,
+    rows: [{ nodes: [aiFirst, aiGate.id, aiTrue], origin: [840, 240], label: "Main" }, { nodes: [aiFalse], below: aiGate.id, label: "Fallback" }],
+    near: [{ node: aiGet.id, target: aiFalse, pin: "InString" }], fixed: [aiEntry.id],
+  };
+  const request = { asset, graph: aiGraph, plan };
+  const planned = await call("layout", request);
+  assert(planned.receipt && planned.moves.length === 5 && planned.groups.length === 2);
+  assert.equal(planned.wireCheck.skippedWires, 0);
+  assert.equal(typeof planned.wireCheck.added, "number");
+  const reportBefore = await call("layout", { asset, graph: aiGraph, checkWires: true });
+  assert.equal(reportBefore.wireCheck.skippedWires, 0);
+  assert.equal((await geometry()).revision, aiBefore.revision);
+  const result = await call("layout", { ...request, preview: false, receipt: planned.receipt });
+  assert.equal(result.moved, planned.moves.length);
+  const aiAfter = await geometry();
+  assert.deepEqual(aiAfter.edges, aiBefore.edges);
+  assert.deepEqual(xy(aiAfter.positions.find((node) => node.id === aiEntry.id)), xy(aiEntry));
+  const byId = new Map(aiAfter.positions.map((node) => [node.id.toLowerCase(), node]));
+  for (const [id, , , x, y] of planned.moves) assert.deepEqual(xy(byId.get(id)), [x, y]);
+  for (const [from, outPin, to, inPin] of aiAfter.edges) {
+    if (![aiFirst.replaceAll("-", "").toLowerCase(), aiGate.id.toLowerCase()].includes(from.toLowerCase())
+      || ![aiGate.id.toLowerCase(), aiTrue.replaceAll("-", "").toLowerCase()].includes(to.toLowerCase())) continue;
+    const source = byId.get(from.toLowerCase()), target = byId.get(to.toLowerCase());
+    assert.equal(source.y + source.pins.find((pin) => pin[0] === outPin)[5], target.y + target.pins.find((pin) => pin[0] === inPin)[5]);
+  }
+  await assert.rejects(() => call("layout", { ...request, preview: false, receipt: planned.receipt }), /stale/i);
+  await assert.rejects(() => bridge.send("k2_layout_selection", {
+    path: asset, graph: aiGraph, revision: aiBefore.revision, moves: [],
+  }), /graph changed/i);
+  const savedLayout = await call("save", { path: asset });
+  assert(savedLayout.saved && savedLayout.verified);
+  report.stages.aiLayout = { moves: planned.moves, groups: planned.groups, wires: aiAfter.edges.length, wireCheck: planned.wireCheck };
+
+  const wireGraph = "WireCheck";
+  const wireSeed = await patch(wireGraph, [
+    ["fn"], ...["A", "B", "Q"].map(callNode), ...["A", "B", "Q"].map(label),
+    ["+", "entry.then", "A.execute"], ["+", "A.then", "B.execute"],
+  ]);
+  const wireGeometry = async () => (await call("snapshot", { asset, graphs: [wireGraph], mode: "geometry" })).graphs[0];
+  const [wireStart, wireEnd, obstacle] = ["A", "B", "Q"].map((tag) => find(wireSeed, tag).id);
+  const placeWire = { asset, graph: wireGraph, plan: { base: (await wireGeometry()).revision,
+    at: [[wireStart, 800, 240], [wireEnd, 2200, 240], [obstacle, 1300, 700]],
+  } };
+  const spaced = await call("layout", placeWire);
+  await call("layout", { ...placeWire, preview: false, receipt: spaced.receipt });
+  const uncluttered = await wireGeometry();
+  const source = uncluttered.positions.find((node) => node.id.toLowerCase() === wireStart.replaceAll("-", "").toLowerCase());
+  const y = source.y + source.pins.find((pin) => pin[1] === "then" && pin[2] === "out")[5] - 12;
+  const introduce = { asset, graph: wireGraph, plan: { base: uncluttered.revision, at: [[obstacle, 1300, y]] } };
+  const obstructed = await call("layout", introduce);
+  assert.equal(obstructed.wireCheck.added, 1);
+  assert(obstructed.wireCheck.findings.some((hit) => hit.kind === "wire_node" && hit.status === "new"
+    && hit.node === obstacle.replaceAll("-", "").toLowerCase()));
+  assert.equal((await wireGeometry()).revision, uncluttered.revision);
+  await call("layout", { ...introduce, preview: false, receipt: obstructed.receipt });
+  const liveObstruction = await call("layout", { asset, graph: wireGraph, nodes: [obstacle], checkWires: true });
+  assert.equal(liveObstruction.wireCheck.throughNodes, 1);
+  await call("save", { path: asset });
+  report.stages.wireObstruction = obstructed.wireCheck;
+
   if (process.env.K2_FIXTURE_PATCH_ONLY !== "1") {
     const unbranched = await patch("Branches", [["delete", movedGate.name, "disconnect"]]);
     const leftShift = find(branched, "T").x - find(unbranched, "T").x;
@@ -176,6 +294,31 @@ try {
     assert(first && middle && last, JSON.stringify({ built, layout }));
     assert(first.x < middle.x && middle.x < last.x && first.y === middle.y && middle.y === last.y);
     report.stages.build = { first: xy(first), middle: xy(middle), last: xy(last) };
+
+    await call("unreal_add_variable", { path: asset, variableName: "MemberMessage", type: "string", defaultValue: "hello" });
+    const extension = await call("build", {
+      path: asset, g: "BuildMe", report: "full",
+      n: [["read", "get", "MemberMessage"], ["inserted", "call", "PrintString", "KismetSystemLibrary"]],
+      w: [["read.MemberMessage", "inserted.InString"], ["inserted.then", `${middle.id}.execute`], [`${first.id}.then`, "inserted.execute"]],
+    });
+    const extended = (await bridge.send("k2_blueprint_snapshot", { asset, graphs: ["BuildMe"], mode: "layout" })).graphs[0].positions;
+    const get = extended.find((node) => node.id === (extension.nodes.read.id ?? extension.nodes.read));
+    const insertedByBuild = extended.find((node) => node.id === (extension.nodes.inserted.id ?? extension.nodes.inserted));
+    const shifted = extended.find((node) => node.id === middle.id);
+    assert(get && insertedByBuild && shifted);
+    assert(first.x < insertedByBuild.x && insertedByBuild.x < shifted.x && first.y === insertedByBuild.y);
+    assert(get.x < insertedByBuild.x && insertedByBuild.x - get.x < 480 && Math.abs(get.y - insertedByBuild.y) < 360);
+    assert(shifted.x > middle.x);
+    await call("save", { path: asset });
+    report.stages.buildExtension = { get: xy(get), inserted: xy(insertedByBuild), downstream: xy(shifted) };
+
+    const positioned = await call("unreal_build_graph", {
+      path: asset, graphName: "BuildMe",
+      nodes: [{ ref: "manual", nodeType: "VariableGet", variableName: "MemberMessage", x: 3600, y: 1200 }],
+    });
+    const final = (await bridge.send("k2_blueprint_snapshot", { asset, graphs: ["BuildMe"], mode: "layout" })).graphs[0].positions;
+    const manual = final.find((node) => node.id === (positioned.nodes.manual.id ?? positioned.nodes.manual));
+    assert.deepEqual(xy(manual), [3600, 1200]);
   }
   report.ok = true;
 } catch (error) {

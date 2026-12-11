@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "EdGraph/EdGraphPin.h"
+#include "MCPGraphPlacement.h"
 
 class FJsonValue;
 class UBlueprint;
@@ -9,6 +10,7 @@ class UBlueprintNodeSpawner;
 class UEdGraph;
 class UEdGraphNode;
 class UEdGraphPin;
+class UK2Node_CreateDelegate;
 class UK2Node_Variable;
 
 namespace RustUAsset
@@ -59,7 +61,9 @@ public:
 	explicit FGraphEditor(UEdGraph& InGraph);
 
 	bool Apply(const FOperation& Operation, FString& Error, FEditedPins* EditedPins = nullptr, bool* Changed = nullptr,
-		bool bLayoutLink = true);
+		bool bTrackRemovedWire = true);
+	bool PrepareInsertion(TConstArrayView<FOperation> Operations, FString& Error);
+	bool FinalizePastedDelegates(FString& Error);
 	void FinishPlacement();
 	UEdGraphPin* Pin(const FString& Address, EEdGraphPinDirection Direction, FString& Error,
 		const FString* Expected = nullptr) const;
@@ -77,12 +81,13 @@ private:
 	bool EditLocal(const FOperation& Operation, FString& Error);
 	UK2Node_Variable* CreateLocalNode(const FOperation& Operation, int32 X, FString& Error);
 	bool ReplaceNode(const FOperation& Operation, FString& Error);
-	void ConnectPlacement(UEdGraphNode* Output, UEdGraphNode* Input);
 	UEdGraph& Graph;
 	TMap<FString, UEdGraphNode*> Aliases;
 	mutable TOptional<TMap<FString, FString>> PinIds;
 	TMap<FString, const UBlueprintNodeSpawner*> NodeActions;
 	TSet<UEdGraphNode*> AwaitingPlacement;
+	TMap<UK2Node_CreateDelegate*, FName> PastedDelegates;
+	TArray<K2GraphPlacement::FWire> RemovedWires;
 	TOptional<int32> NextX;
 	bool bFreshFunction = false;
 	bool bAddedNodes = false;

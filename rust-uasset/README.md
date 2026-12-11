@@ -154,12 +154,14 @@ Run the same command with the editor open or closed. With the current
 `K2Workbench` plugin loaded in an open Windows editor, the CLI connects
 directly through a project-specific local pipe. Native live requests work with
 Python disabled. The editor uses a clean loaded Blueprint when its package
-hash matches the file on disk and reloads a changed package before compiling.
-Save unsaved editor changes before compiling the disk version.
+hash matches the file on disk. Save unsaved editor changes before compiling
+the disk version. If the file changed outside the editor, reopen the project
+to load the saved package.
 
 When the project is closed, the CLI starts one `UnrealEditor-Cmd` process per
 batch and enables Python through its command line. An open editor without the
-native channel can still use the built-in Python Remote Execution fallback.
+native channel can still use the built-in Python Remote Execution fallback for
+saved Blueprints that have yet to load in that editor session.
 `uasset compile --project .\Example.uproject --setup` enables that fallback
 and configures loopback remote execution. Reopen the editor if it was started
 before the settings were loaded.

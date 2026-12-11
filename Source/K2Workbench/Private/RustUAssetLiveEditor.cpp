@@ -15,7 +15,6 @@
 #include "Misc/FileHelper.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
-#include "PackageTools.h"
 #include "Serialization/JsonSerializer.h"
 #include "UObject/PackageFileSummary.h"
 #include "UObject/UObjectGlobals.h"
@@ -144,7 +143,7 @@ bool MatchesLoadedPackage(const UPackage& Package, const FString& File)
 	return !Reader->IsError() && Hash.Finalize() == LoadedHash;
 }
 
-UBlueprint* LoadBlueprint(const FString& Path, bool bReload, FString& Message)
+UBlueprint* LoadBlueprint(const FString& Path, bool bRequireSaved, FString& Message)
 {
 	FString File;
 	if (!FPackageName::IsValidObjectPath(Path)
@@ -162,7 +161,7 @@ UBlueprint* LoadBlueprint(const FString& Path, bool bReload, FString& Message)
 		Message = TEXT("Could not find a saved Blueprint in the project's Content or Plugins directory: ") + Path;
 		return nullptr;
 	}
-	if (bReload)
+	if (bRequireSaved)
 	{
 		if (auto* Loaded = FindObject<UBlueprint>(nullptr, *Path))
 		{
@@ -176,13 +175,9 @@ UBlueprint* LoadBlueprint(const FString& Path, bool bReload, FString& Message)
 			{
 				return Loaded;
 			}
-			FText ReloadError;
-			if (!UPackageTools::ReloadPackages({Package}, ReloadError, EReloadPackagesInteractionMode::AssumePositive)
-				|| !ReloadError.IsEmpty())
-			{
-				Message = TEXT("Could not reload the saved package. ") + ReloadError.ToString();
-				return nullptr;
-			}
+			Message = TEXT("package_reopen_required: the loaded Blueprint cannot be verified against its saved file. ")
+				TEXT("Reopen the project to compile the disk version.");
+			return nullptr;
 		}
 	}
 	auto* Blueprint = Cast<UBlueprint>(StaticLoadObject(UBlueprint::StaticClass(), nullptr, *Path, nullptr, LOAD_NoRedirects));

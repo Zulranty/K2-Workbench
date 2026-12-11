@@ -46,6 +46,7 @@ const NOT_UNDOABLE = {
   k2_profile_cancel: "ends a transient profiling window",
   k2_frame: "writes a diagnostic image to Saved",
   k2_texture_png: "writes a diagnostic image to Saved",
+  k2_blueprint_debug: "controls transient PIE and Unreal's per-user debugger settings",
 
   // It IS the undo. Opening a transaction around it would push an entry onto the very stack it is
   // consuming, and the second call would undo the first undo rather than the work. The editor's own
@@ -67,6 +68,7 @@ const NOT_UNDOABLE = {
   open_level: "changing which level is open is navigation, not an edit",
   start_pie: "entering play is not an edit to the project",
   stop_pie: "leaving play is not an edit to the project",
+  possess_pie: "switches the live viewport from simulation to play without editing project assets",
   watch_runtime: "observes a running game; changes nothing",
   teleport_actor: "moves an actor inside a running game, not in the level - PIE ends and the move ends with it",
   press_input: "presses a key in a running game - it changes what the game is doing, not the project, and the game ends when PIE does",
@@ -118,6 +120,9 @@ function bodyAt(text, from) {
 // which is exactly what happened to the lifecycle trial earlier this week, so a false alarm here
 // costs more than the check is worth.
 const bodies = new Map();
+const editHelper = readFileSync(join(privateDir, "MCPBlueprintEdit.h"), "utf8");
+const beginEdit = editHelper.indexOf("bool Begin(");
+const helperTransacts = beginEdit >= 0 && bodyAt(editHelper, beginEdit).includes("FScopedTransaction");
 for (const file of readdirSync(privateDir).filter((f) => f.endsWith(".cpp"))) {
   const text = readFileSync(join(privateDir, file), "utf8");
   // Definitions only, anchored at the start of a line, which is where a return type sits. A
@@ -127,6 +132,9 @@ for (const file of readdirSync(privateDir).filter((f) => f.endsWith(".cpp"))) {
     if (!bodies.has(match[1])) bodies.set(match[1], bodyAt(text, match.index));
   }
   for (const match of text.matchAll(/^static\s+[^\n=;]*?\b([A-Za-z0-9_]+)\s*\(/gm)) {
+    if (!bodies.has(match[1])) bodies.set(match[1], bodyAt(text, match.index));
+  }
+  for (const match of text.matchAll(/^\tTSharedRef<FJsonObject>\s+([A-Za-z0-9_]+)\s*\(/gm)) {
     if (!bodies.has(match[1])) bodies.set(match[1], bodyAt(text, match.index));
   }
 }
@@ -141,6 +149,8 @@ function transacts(name, seen = new Set()) {
   const body = bodies.get(name);
   if (body === undefined) return false;
   if (body.includes("FScopedTransaction")) return true;
+  const edit = /\bFMCPBlueprintEdit\s+(\w+)\s*;/.exec(body);
+  if (helperTransacts && edit && body.includes(`${edit[1]}.Begin(`)) return true;
   // One step down the call chain, repeatedly: the wrapper/Core split is the shape this project
   // uses, and a transaction one level below the handler is still a transaction around the edit.
   if (seen.size > 6) return false;

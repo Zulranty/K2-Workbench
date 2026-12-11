@@ -23,6 +23,9 @@ const NOT_PROBED = new Set([
   "k2_profile_begin", "k2_profile_cancel", "k2_profile_status", // Own or observe an explicitly requested PIE recording.
   "k2_frame", "k2_texture_png", // Write image files.
   "k2_blueprint_snapshot", "k2_layout_selection", // Require an explicit asset. Can write files or edit the graph.
+  "k2_blueprint_structure", "k2_blueprint_timeline", "k2_blueprint_refactor", // Require a project asset.
+  "k2_blueprint_debug", // Stateful PIE debugger.
+  "possess_pie", "index_project", // Change the current viewport or build the project index.
   // A probe sends NO parameters, and `undo` with no parameters undoes one transaction. Probing it
   // to find out whether it exists would perform the thing it is asking about - the same reason
   // delete_asset is not probed, except that this one would be silent about it.
@@ -48,6 +51,10 @@ const NOT_PROBED = new Set([
   // freshness check covers them - it compares the plugin binary's build time against the C++ source,
   // so a plugin missing either is caught, just without naming which.
   "add_montage_notify", "remove_montage_notify",
+  // Designer edits change the widget tree. Check installation freshness without executing either edit.
+  "move_widget", "remove_widget", "k2_widget_patch",
+  "k2_widget_inspect", "k2_widget_preview",
+  "k2_material_inspect", "k2_material_preview", "k2_material_patch", "k2_material_instance",
   // The struct and enum lifecycle pair: all four WRITE, and a probe sends no parameters. Probing
   // remove_struct_field to learn whether it exists is not a question, it is a deletion.
   "remove_struct_field", "rename_struct_field", "remove_enum_entry", "rename_enum_entry",

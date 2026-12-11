@@ -23,6 +23,7 @@ public class K2Workbench : ModuleRules
 		{
 			"Slate",
 			"SlateCore",
+			"SlateRHIRenderer",
 			"ApplicationCore",
 			"RenderCore",
 			"RHI",
@@ -35,6 +36,8 @@ public class K2Workbench : ModuleRules
 			"AssetTools",
 			"BlueprintGraph",
 			"GraphEditor",
+			"PropertyEditor",
+			"SubobjectDataInterface",
 			"EngineSettings",
 			"InputCore",
 			"Kismet",

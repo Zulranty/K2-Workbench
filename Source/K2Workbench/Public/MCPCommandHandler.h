@@ -33,6 +33,11 @@ public:
 
 private:
 	static TSharedRef<FJsonObject> HandleAssetBlueprintPatch(const TSharedPtr<FJsonObject>& Params);
+	static TSharedRef<FJsonObject> HandleBlueprintStructure(const TSharedPtr<FJsonObject>& Params);
+	static TSharedRef<FJsonObject> HandleBlueprintTimeline(const TSharedPtr<FJsonObject>& Params);
+	static TSharedRef<FJsonObject> HandleBlueprintDebug(const TSharedPtr<FJsonObject>& Params);
+	static TSharedRef<FJsonObject> HandleBlueprintDebugValues(const TSharedPtr<FJsonObject>& Params, const class UEdGraphNode* Instruction);
+	static TSharedRef<FJsonObject> HandleBlueprintRefactor(const TSharedPtr<FJsonObject>& Params);
 	static TSharedRef<FJsonObject> HandleAssetVerifiedSave(const TSharedPtr<FJsonObject>& Params);
 	static TSharedRef<FJsonObject> HandleAssetNodeActions(const TSharedPtr<FJsonObject>& Params);
 
@@ -111,8 +116,10 @@ private:
 	static TSharedRef<FJsonObject> HandleGetGameSettings(const TSharedPtr<FJsonObject>& Params);
 	static TSharedRef<FJsonObject> HandleAddInputMapping(const TSharedPtr<FJsonObject>& Params);
 	static TSharedRef<FJsonObject> HandleStartPie(const TSharedPtr<FJsonObject>& Params);
+	static TSharedRef<FJsonObject> HandleIndexProject(const TSharedPtr<FJsonObject>& Params);
 	static TSharedRef<FJsonObject> HandleStopPie(const TSharedPtr<FJsonObject>& Params);
 	static TSharedRef<FJsonObject> HandlePieStatus(const TSharedPtr<FJsonObject>& Params);
+	static TSharedRef<FJsonObject> HandlePossessPie(const TSharedPtr<FJsonObject>& Params);
 	static TSharedRef<FJsonObject> HandleRuntimeProbe(const TSharedPtr<FJsonObject>& Params);
 	static TSharedRef<FJsonObject> HandleProfileBegin(const TSharedPtr<FJsonObject>& Params);
 	static TSharedRef<FJsonObject> HandleProfileStatus(const TSharedPtr<FJsonObject>& Params);
@@ -178,6 +185,11 @@ private:
 	static TSharedRef<FJsonObject> HandleSetComponentProperty(const TSharedPtr<FJsonObject>& Params);
 	static TSharedRef<FJsonObject> HandleCreateWidgetBlueprint(const TSharedPtr<FJsonObject>& Params);
 	static TSharedRef<FJsonObject> HandleAddWidget(const TSharedPtr<FJsonObject>& Params);
+	static TSharedRef<FJsonObject> HandleMoveWidget(const TSharedPtr<FJsonObject>& Params);
+	static TSharedRef<FJsonObject> HandleWidgetInspect(const TSharedPtr<FJsonObject>& Params);
+	static TSharedRef<FJsonObject> HandleWidgetPatch(const TSharedPtr<FJsonObject>& Params);
+	static TSharedRef<FJsonObject> HandleWidgetPreview(const TSharedPtr<FJsonObject>& Params);
+	static TSharedRef<FJsonObject> HandleRemoveWidget(const TSharedPtr<FJsonObject>& Params);
 	static TSharedRef<FJsonObject> HandleListWidgets(const TSharedPtr<FJsonObject>& Params);
 	static TSharedRef<FJsonObject> HandleSetWidgetProperty(const TSharedPtr<FJsonObject>& Params);
 	static TSharedRef<FJsonObject> HandleReadAssetProperties(const TSharedPtr<FJsonObject>& Params);
@@ -207,6 +219,10 @@ private:
 	static TSharedRef<FJsonObject> HandleListEnumEntries(const TSharedPtr<FJsonObject>& Params);
 	static TSharedRef<FJsonObject> HandleCreateMaterial(const TSharedPtr<FJsonObject>& Params);
 	static TSharedRef<FJsonObject> HandleBuildMaterialGraph(const TSharedPtr<FJsonObject>& Params);
+	static TSharedRef<FJsonObject> HandleMaterialInspect(const TSharedPtr<FJsonObject>& Params);
+	static TSharedRef<FJsonObject> HandleMaterialPatch(const TSharedPtr<FJsonObject>& Params);
+	static TSharedRef<FJsonObject> HandleMaterialInstance(const TSharedPtr<FJsonObject>& Params);
+	static TSharedRef<FJsonObject> HandleMaterialPreview(const TSharedPtr<FJsonObject>& Params);
 	static TSharedRef<FJsonObject> HandleImportAsset(const TSharedPtr<FJsonObject>& Params);
 	static TSharedRef<FJsonObject> HandleCreateMaterialInstance(const TSharedPtr<FJsonObject>& Params);
 	static TSharedRef<FJsonObject> HandleSetMaterialParameter(const TSharedPtr<FJsonObject>& Params);

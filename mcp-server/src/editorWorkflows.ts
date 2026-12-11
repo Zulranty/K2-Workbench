@@ -1,5 +1,9 @@
+import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod/v4";
+import { aiLayoutPlan, layoutGuid as guid, normalizeLayoutId as normalized, solveAiLayout, type LayoutGeometry } from "./aiLayout.js";
+import { reviewLayoutWires } from "./layoutIntersections.js";
+import { proposeLayoutReroutes } from "./layoutReroutes.js";
 import { placeNewNodes, type PlaceNode } from "./placeNewNodes.js";
 
 type Bridge = { send<T = unknown>(command: string, args: Record<string, unknown>): Promise<T> };
@@ -176,18 +180,60 @@ export async function playVirtualInput(
   }
 }
 
-const guid = z.string().regex(/^(?:[\da-f]{32}|[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})$/i);
-const normalized = (id: string) => id.replaceAll("-", "").toLowerCase();
 export const layoutSelectionArgs = {
   asset: z.string().min(1),
   graph: z.string().min(1).optional(),
-  nodes: z.array(guid).min(1).max(1000),
-  preview: z.boolean().optional(),
+  nodes: z.array(guid).min(1).max(1000).optional().describe("Node GUIDs for automatic layout or the editable scope of a plan."),
+  plan: aiLayoutPlan.optional().describe("AI-directed rows, feeders, and exact positions. Defaults to preview."),
+  checkWires: z.boolean().optional().describe("Check current wire overlaps without arranging nodes. AI plan previews always check wires."),
+  reroutes: z.boolean().optional().describe("Suggest reroute knots with before and after intersection checks."),
+  preview: z.boolean().optional().describe("Set false with receipt to apply a previewed plan."),
+  receipt: z.string().regex(/^[\da-f]{64}$/).optional().describe("Receipt returned by the AI layout preview."),
 };
 
 export async function arrangeSelection(
-  bridge: Bridge, { asset, graph = "EventGraph", nodes, preview }: z.infer<z.ZodObject<typeof layoutSelectionArgs>>,
+  bridge: Bridge, { asset, graph = "EventGraph", nodes, plan, checkWires, reroutes, preview, receipt }: z.infer<z.ZodObject<typeof layoutSelectionArgs>>,
 ) {
+  if (reroutes) {
+    if (plan || checkWires) throw new Error("Preview reroutes as a separate layout operation.");
+    if (preview === false && !receipt) throw new Error("Preview reroutes to get a receipt before applying them.");
+    const snapshot = await bridge.send<{ graphs: LayoutGeometry[] }>("k2_blueprint_snapshot", { asset, graphs: [graph], mode: "geometry" });
+    const geometry = snapshot.graphs[0];
+    if (!geometry) throw new Error(`The Blueprint has no graph named ${graph}.`);
+    const ids = new Set(geometry.positions.map(node => normalized(node.id)));
+    for (const id of nodes ?? []) if (!ids.has(normalized(id))) throw new Error(`Node ${id} is absent from ${graph}.`);
+    const proposal = proposeLayoutReroutes(geometry, nodes);
+    const token = createHash("sha256").update(JSON.stringify([asset, graph, geometry.revision, proposal.reroutes])).digest("hex");
+    if (preview !== false) return { ...proposal, receipt: token };
+    if (receipt !== token) throw new Error("The Blueprint changed. Preview the reroutes again.");
+    if (!proposal.reroutes.length) return { reroutesAdded: 0, changed: false };
+    return bridge.send("k2_layout_selection", { path: asset, graph, revision: geometry.revision, moves: [], reroutes: proposal.reroutes });
+  }
+  if (plan || checkWires) {
+    if (plan && preview === false && !receipt) throw new Error("Preview the AI layout to get a receipt before applying it.");
+    const snapshot = await bridge.send<{ graphs: LayoutGeometry[] }>("k2_blueprint_snapshot", { asset, graphs: [graph], mode: "geometry" });
+    const geometry = snapshot.graphs[0];
+    if (!plan) {
+      const ids = new Set(geometry.positions.map(node => normalized(node.id)));
+      for (const id of nodes ?? []) if (!ids.has(normalized(id))) throw new Error(`Node ${id} is absent from ${graph}.`);
+      return { wireCheck: reviewLayoutWires(geometry, undefined, nodes) };
+    }
+    const { moves, groups } = solveAiLayout(geometry, plan, nodes);
+    const token = createHash("sha256").update(JSON.stringify([asset, graph, geometry.revision, moves, groups])).digest("hex");
+    if (preview !== false) {
+      const scope = nodes ?? [
+        ...(plan.rows ?? []).flatMap(row => row.nodes), ...(plan.near ?? []).map(item => item.node), ...(plan.at ?? []).map(([id]) => id),
+      ];
+      return {
+        receipt: token, moves: moves.map(({ id, beforeX, beforeY, x, y }) => [id, beforeX, beforeY, x, y]), groups,
+        wireCheck: reviewLayoutWires(geometry, moves, scope),
+      };
+    }
+    if (receipt !== token) throw new Error("Layout preview no longer matches. Preview the current plan again.");
+    if (!moves.length) return { moved: 0, changed: false };
+    return bridge.send("k2_layout_selection", { path: asset, graph, revision: geometry.revision, moves });
+  }
+  if (!nodes) throw new Error("Provide nodes for automatic layout or a plan for AI layout.");
   type Position = PlaceNode & { id: string; x: number; y: number; neighbors?: string[] };
   const selection = nodes.map(normalized);
   if (new Set(selection).size !== selection.length) throw new Error("Select each node once.");
@@ -213,7 +259,7 @@ export const snapshotArgs = {
   asset: z.string().min(1),
   graphs: z.array(z.string().min(1)).min(1).optional(),
   nodes: z.array(guid).min(1).optional(),
-  mode: z.enum(["inventory", "links", "export", "transfer"]).optional(),
+  mode: z.enum(["inventory", "links", "export", "transfer", "geometry"]).optional(),
   target: z.string().min(1).optional().describe("Destination graph for transfer."),
   targetAsset: z.string().min(1).optional(),
 };

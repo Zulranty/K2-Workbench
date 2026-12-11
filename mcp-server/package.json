@@ -1,6 +1,6 @@
 {
   "name": "unreal-mcp-server",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "K2 Workbench MCP server for Unreal Engine Blueprint reads, edits and editor workflows.",
   "license": "MIT",
   "type": "module",

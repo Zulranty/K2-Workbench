@@ -13,6 +13,7 @@
 #include "Engine/Blueprint.h"
 #include "Hash/Blake3.h"
 #include "K2Node_CallFunction.h"
+#include "K2Node_CreateDelegate.h"
 #include "K2Node_IfThenElse.h"
 #include "K2Node_FunctionEntry.h"
 #include "K2Node_FunctionResult.h"
@@ -21,6 +22,7 @@
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "MCPGraphPlacement.h"
 #include "MCPNodeAddress.h"
+#include "Misc/Parse.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
@@ -38,6 +40,44 @@ const TMap<FString, TPair<int32, int32>> Arity = {
 bool NameFits(const FString& Name)
 {
 	return !Name.IsEmpty() && Name.Len() < NAME_SIZE;
+}
+
+TMap<FGuid, FName> PastedDelegateNames(const FString& Clipboard)
+{
+	TMap<FGuid, FName> Names;
+	if (!Clipboard.Contains(TEXT("K2Node_CreateDelegate"))) return Names;
+	TArray<FString> Lines;
+	Clipboard.ParseIntoArrayLines(Lines);
+	int32 Depth = 0;
+	bool bDelegate = false;
+	FGuid Guid;
+	FString Handler;
+	for (FString& Line : Lines)
+	{
+		Line.TrimStartAndEndInline();
+		if (Line.StartsWith(TEXT("Begin Object")))
+		{
+			if (Depth++ == 0)
+			{
+				FString Class;
+				bDelegate = FParse::Value(*Line, TEXT("Class="), Class)
+					&& Class == TEXT("/Script/BlueprintGraph.K2Node_CreateDelegate");
+				Guid.Invalidate();
+				Handler.Reset();
+			}
+		}
+		else if (Line.StartsWith(TEXT("End Object")) && Depth > 0)
+		{
+			if (--Depth == 0 && bDelegate && Guid.IsValid() && NameFits(Handler)) Names.Add(Guid, FName(*Handler));
+		}
+		else if (Depth == 1 && bDelegate)
+		{
+			FString Value;
+			if (Line.StartsWith(TEXT("NodeGuid=")) && FParse::Value(*Line, TEXT("NodeGuid="), Value)) FGuid::Parse(Value, Guid);
+			if (Line.StartsWith(TEXT("SelectedFunctionName="))) FParse::Value(*Line, TEXT("SelectedFunctionName="), Handler);
+		}
+	}
+	return Names;
 }
 
 bool MatchesDefault(const UEdGraphPin& Pin, const FString& Expected)
@@ -393,9 +433,18 @@ FGraphEditor::FGraphEditor(UEdGraph& InGraph) : Graph(InGraph), bFreshFunction(K
 
 void FGraphEditor::FinishPlacement()
 {
+	int32 Placed = 0;
 	if (bFreshFunction && bAddedNodes)
 	{
-		K2GraphPlacement::ArrangeNewFunction(Graph);
+		Placed = K2GraphPlacement::ArrangeNewFunction(Graph);
+	}
+	else if (!AwaitingPlacement.IsEmpty())
+	{
+		Placed = K2GraphPlacement::PlaceRewired(Graph, RemovedWires, AwaitingPlacement);
+		Placed += K2GraphPlacement::PlaceNearConnections(Graph, AwaitingPlacement);
+	}
+	if (Placed > 0)
+	{
 		Graph.NotifyGraphChanged();
 	}
 }
@@ -645,6 +694,7 @@ bool FGraphEditor::Paste(const FOperation& Operation, FString& Error)
 		return false;
 	}
 
+	const auto DelegateNames = PastedDelegateNames(Clipboard);
 	Graph.Modify();
 	NextX.Reset();
 	TSet<UEdGraphNode*> Imported;
@@ -700,7 +750,43 @@ bool FGraphEditor::Paste(const FOperation& Operation, FString& Error)
 	// Bind against clipboard identities before assigning fresh editor identities.
 	for (auto* Node : Imported)
 	{
+		if (auto* Delegate = Cast<UK2Node_CreateDelegate>(Node))
+		{
+			// Unreal reconstructs the pasted node before external wires are restored and can clear its name.
+			const auto* Handler = DelegateNames.Find(Node->NodeGuid);
+			PastedDelegates.Add(Delegate, Handler ? *Handler : Delegate->GetFunctionName());
+		}
 		Node->CreateNewGuid();
+	}
+	return true;
+}
+
+bool FGraphEditor::FinalizePastedDelegates(FString& Error)
+{
+	for (const auto& Binding : PastedDelegates)
+	{
+		auto* Delegate = Binding.Key;
+		if (!Graph.Nodes.Contains(Delegate)) continue;
+		const FName Handler = Binding.Value;
+		if (Handler.IsNone())
+		{
+			Error = TEXT("Pasted Create Event has no function or event name in the clipboard");
+			return false;
+		}
+		const auto* ObjectPin = Delegate->GetObjectInPin();
+		const auto* Scope = ObjectPin && ObjectPin->LinkedTo.Num() <= 1 ? Delegate->GetScopeClass() : nullptr;
+		const auto* Function = Scope ? Scope->FindFunctionByName(Handler) : nullptr;
+		const auto* Signature = Delegate->GetDelegateOutPin() ? Delegate->GetDelegateSignature() : nullptr;
+		if (!Function || !Signature || !Signature->IsSignatureCompatibleWith(Function)
+			|| !UEdGraphSchema_K2::FunctionCanBeUsedInDelegate(Function))
+		{
+			Error = TEXT("Pasted Create Event cannot bind ") + Handler.ToString()
+				+ TEXT(". Check the target object and connect the output to a compatible delegate.");
+			return false;
+		}
+		Delegate->Modify(false);
+		Delegate->SetFunction(Handler);
+		Delegate->HandleAnyChangeWithoutNotifying();
 	}
 	return true;
 }
@@ -795,19 +881,74 @@ bool FGraphEditor::AddNode(const FOperation& Operation, FString& Error)
 	return true;
 }
 
-void FGraphEditor::ConnectPlacement(UEdGraphNode* Output, UEdGraphNode* Input)
+bool FGraphEditor::PrepareInsertion(TConstArrayView<FOperation> Operations, FString& Error)
 {
-	if (bFreshFunction) return;
-	const bool bOutput = AwaitingPlacement.Contains(Output);
-	const bool bInput = AwaitingPlacement.Contains(Input);
-	if (bOutput == bInput)
+	if (AwaitingPlacement.IsEmpty() || Operations.Num() < 2 || Operations[1].Tokens[0] != TEXT("+")) return true;
+
+	const auto& First = Operations[0].Tokens;
+	FString LookupError;
+	const auto* Source = Pin(First[1], EGPD_Output, LookupError);
+	const auto* Target = Pin(First[2], EGPD_Input, LookupError);
+	if (!Source || !Target || Source->PinType.PinCategory != UEdGraphSchema_K2::PC_Exec
+		|| Target->PinType.PinCategory != UEdGraphSchema_K2::PC_Exec) return true;
+
+	const bool bFromNew = AwaitingPlacement.Contains(Source->GetOwningNode());
+	const bool bToNew = AwaitingPlacement.Contains(Target->GetOwningNode());
+	if (bFromNew == bToNew) return true;
+	const auto* OriginalSource = bFromNew ? (Target->LinkedTo.Num() == 1 ? Target->LinkedTo[0] : nullptr) : Source;
+	const auto* OriginalTarget = bToNew ? (Source->LinkedTo.Num() == 1 ? Source->LinkedTo[0] : nullptr) : Target;
+	if (!OriginalSource || !OriginalTarget || OriginalSource->LinkedTo.Num() != 1
+		|| OriginalSource->LinkedTo[0] != OriginalTarget || OriginalTarget->LinkedTo.Num() != 1) return true;
+
+	TMap<const UEdGraphNode*, const UEdGraphPin*> NextInputs;
+	auto RecordLink = [&](const UEdGraphPin* From, const UEdGraphPin* To)
 	{
-		return;
+		const auto* Owner = From->GetOwningNode();
+		if (From != OriginalSource && !AwaitingPlacement.Contains(Owner)) return;
+		auto& Next = NextInputs.FindOrAdd(Owner, To);
+		if (Next != To) Next = nullptr;
+	};
+	for (const UEdGraphNode* Node : AwaitingPlacement)
+	{
+		for (const UEdGraphPin* Pin : Node->Pins)
+		{
+			if (!Pin || Pin->Direction != EGPD_Output || Pin->PinType.PinCategory != UEdGraphSchema_K2::PC_Exec) continue;
+			for (const UEdGraphPin* Linked : Pin->LinkedTo)
+			{
+				if (Linked) RecordLink(Pin, Linked);
+			}
+		}
 	}
-	auto* New = bOutput ? Output : Input;
-	auto* Anchor = bOutput ? Input : Output;
-	AwaitingPlacement.Remove(New);
-	K2GraphPlacement::PlaceConnected(Graph, *New, *Anchor, !bOutput);
+	const FString* SourceAddress = nullptr;
+	const FString* TargetAddress = nullptr;
+	for (const FOperation& Operation : Operations)
+	{
+		const auto& Args = Operation.Tokens;
+		if (Args[0] != TEXT("+")) break;
+		const auto* From = Pin(Args[1], EGPD_Output, LookupError);
+		const auto* To = Pin(Args[2], EGPD_Input, LookupError);
+		if (!From || !To || From->PinType.PinCategory != UEdGraphSchema_K2::PC_Exec
+			|| To->PinType.PinCategory != UEdGraphSchema_K2::PC_Exec) continue;
+		RecordLink(From, To);
+		if (From == OriginalSource) SourceAddress = &Args[1];
+		if (To == OriginalTarget) TargetAddress = &Args[2];
+	}
+	if (!SourceAddress || !TargetAddress) return true;
+
+	const auto* Input = NextInputs.FindRef(OriginalSource->GetOwningNode());
+	TSet<const UEdGraphNode*> Visited;
+	while (Input && AwaitingPlacement.Contains(Input->GetOwningNode()) && !Visited.Contains(Input->GetOwningNode()))
+	{
+		const auto* Node = Input->GetOwningNode();
+		Visited.Add(Node);
+		Input = NextInputs.FindRef(Node);
+	}
+	if (!Visited.IsEmpty() && Input == OriginalTarget)
+	{
+		// Prove the full path through new nodes before removing the old edge.
+		return Apply({{TEXT("-"), *SourceAddress, *TargetAddress}}, Error);
+	}
+	return true;
 }
 
 bool FGraphEditor::ReplaceNode(const FOperation& Operation, FString& Error)
@@ -951,7 +1092,7 @@ bool FGraphEditor::ReplaceNode(const FOperation& Operation, FString& Error)
 	return true;
 }
 
-bool FGraphEditor::Apply(const FOperation& Operation, FString& Error, FEditedPins* EditedPins, bool* Changed, bool bLayoutLink)
+bool FGraphEditor::Apply(const FOperation& Operation, FString& Error, FEditedPins* EditedPins, bool* Changed, bool bTrackRemovedWire)
 {
 	const auto& Args = Operation.Tokens;
 	const auto& Verb = Args[0];
@@ -1039,8 +1180,8 @@ bool FGraphEditor::Apply(const FOperation& Operation, FString& Error, FEditedPin
 		const FOperation Disconnect{{TEXT("-"), Args[1], Args[2]}, {}};
 		const FOperation FirstLink{{TEXT("+"), Args[1], Args[3]}, {}};
 		const FOperation SecondLink{{TEXT("+"), Args[4], Args[2]}, {}};
-		if (!Apply(Disconnect, Error) || !Apply(FirstLink, Error, nullptr, nullptr, false)
-			|| !Apply(SecondLink, Error, nullptr, nullptr, false)) return false;
+		if (!Apply(Disconnect, Error, nullptr, nullptr, false) || !Apply(FirstLink, Error)
+			|| !Apply(SecondLink, Error)) return false;
 		FString LayoutError;
 		auto* From = Pin(Args[1], EGPD_Output, LayoutError);
 		auto* To = Pin(Args[2], EGPD_Input, LayoutError);
@@ -1094,6 +1235,7 @@ bool FGraphEditor::Apply(const FOperation& Operation, FString& Error, FEditedPin
 		}
 		if (Verb == TEXT("reset"))
 		{
+			First->GetOwningNode()->Modify(false);
 			Schema->ResetPinToAutogeneratedDefaultValue(First);
 			const auto* Actual = Address.Get();
 			if (bScalar && (!Actual || !Actual->DoesDefaultValueMatchAutogenerated()))
@@ -1123,6 +1265,7 @@ bool FGraphEditor::Apply(const FOperation& Operation, FString& Error, FEditedPin
 		{
 			return false;
 		}
+		First->GetOwningNode()->Modify(false);
 		Schema->TrySetDefaultValue(*First, Args[2]);
 		const auto* Actual = Address.Get();
 		if (bScalar && (!Actual || !Actual->DefaultValue.Equals(Value, ESearchCase::CaseSensitive) || Actual->DefaultObject != Object))
@@ -1147,6 +1290,8 @@ bool FGraphEditor::Apply(const FOperation& Operation, FString& Error, FEditedPin
 		}
 		const FEdGraphPinReference From(First);
 		const FEdGraphPinReference To(Second);
+		First->GetOwningNode()->Modify(false);
+		Second->GetOwningNode()->Modify(false);
 		Schema->BreakSinglePinLink(First, Second);
 		const auto* ActualFrom = From.Get();
 		const auto* ActualTo = To.Get();
@@ -1155,6 +1300,11 @@ bool FGraphEditor::Apply(const FOperation& Operation, FString& Error, FEditedPin
 			Error = TEXT("Unreal did not disconnect the requested pins");
 			return false;
 		}
+		if (bTrackRemovedWire && ActualFrom && ActualTo && ActualFrom->PinType.PinCategory == UEdGraphSchema_K2::PC_Exec
+			&& !AwaitingPlacement.Contains(ActualFrom->GetOwningNode()) && !AwaitingPlacement.Contains(ActualTo->GetOwningNode()))
+		{
+			RemovedWires.Add({From, To});
+		}
 		return true;
 	}
 	if (First->LinkedTo.Contains(Second))
@@ -1162,17 +1312,20 @@ bool FGraphEditor::Apply(const FOperation& Operation, FString& Error, FEditedPin
 		return true;
 	}
 	const auto Response = Schema->CanCreateConnection(First, Second);
-	auto* OutputNode = First->GetOwningNode();
-	auto* InputNode = Second->GetOwningNode();
-	if ((Response.Response != CONNECT_RESPONSE_MAKE
+	if (Response.Response != CONNECT_RESPONSE_MAKE
 		&& Response.Response != CONNECT_RESPONSE_MAKE_WITH_CONVERSION_NODE
 		&& Response.Response != CONNECT_RESPONSE_MAKE_WITH_PROMOTION)
-		|| !Schema->TryCreateConnection(First, Second))
 	{
 		Error = TEXT("Cannot connect ") + Args[1] + TEXT(" to ") + Args[2] + TEXT(": ") + Response.Message.ToString();
 		return false;
 	}
-	if (bLayoutLink) ConnectPlacement(OutputNode, InputNode);
+	First->GetOwningNode()->Modify(false);
+	Second->GetOwningNode()->Modify(false);
+	if (!Schema->TryCreateConnection(First, Second))
+	{
+		Error = TEXT("Cannot connect ") + Args[1] + TEXT(" to ") + Args[2] + TEXT(": ") + Response.Message.ToString();
+		return false;
+	}
 	return true;
 }
 }

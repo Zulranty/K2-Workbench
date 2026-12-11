@@ -225,7 +225,7 @@ This check uses a size estimate. The gateway benchmark counts with `o200k_base`.
 | `minimal` | 4618 | twelve fixed tools for a small local model |
 | `core` | 13443 | the authoring spine |
 | `lazy` | 13758 | `core` plus deferred groups |
-| `full` | 51537 | everything |
+| `full` | 54348 | everything |
 <!-- costs:end -->
 
 The three flagship journeys — a bug, a feature and a change, each run from the sentence a person
@@ -277,6 +277,7 @@ scrutiny.
 
 | Tool | Bridge command | Purpose |
 |---|---|---|
+| `unreal_index_project` | `index_project` | Load or build the Blueprint index on demand. Set `rebuild: true` to rescan. |
 | `unreal_get_project_overview` | `get_project_overview` | Cheap top-level summary: counts + folder/parent-class breakdowns. **Call this first** to orient yourself. |
 | `unreal_search_project` | `search_project` | Keyword/substring search across blueprint/function/variable/class names, via a persistent index, not a live rescan. |
 | `unreal_find_references` | `find_references` | What references an asset, and what it depends on, via the AssetRegistry dependency graph. The direct answer to "what uses this Blueprint." |
@@ -286,7 +287,7 @@ These exist to solve the actual problem this whole project is for: finding thing
 a large project without enumerating everything every time, and without losing track of
 what's connected to what. The index backing `unreal_search_project` /
 `unreal_get_project_overview` lives in the C++ plugin (`FMCPProjectIndex`), is persisted
-to `Saved/UnrealMCPBridge/index.json` in the target project so a fresh editor session
+to `Saved/K2Workbench/index.json` in the target project so a fresh editor session
 doesn't need a full rescan, and is kept fresh incrementally via AssetRegistry delegates
 as you edit. See `../docs/M3_STATUS.md` for details.
 
@@ -416,8 +417,9 @@ give it a body, configure its class defaults, bind input to it, and actually run
 | `unreal_unmap_input_key` | `unmap_input_key` | Remove one key binding, and say so honestly when it was not bound. |
 | `unreal_get_game_settings` | `get_game_settings` | Read the default GameMode and map, plus the open level's override. |
 | `unreal_add_input_mapping` | `add_input_mapping` | Add an action or axis mapping and save it to config, so `InputAction`/`InputAxis` event nodes have something real behind them. |
-| `unreal_start_pie` | `start_pie` | Start Play In Editor, including multi-client sessions (`numPlayers`, `listenServer`) to exercise replication. |
-| `unreal_pie_status` | `pie_status` | Whether a PIE session is currently running. PIE starts on the next editor tick, so poll this. |
+| `unreal_start_pie` | `start_pie` | Start PIE with the editor's normal compilation. Pass `checkProjectCompileErrors: true` to check the project-wide index first. |
+| `unreal_pie_status` | `pie_status` | Report PIE or simulation state, player controllers and their possessed or spectator pawns per world. |
+| `unreal_possess_pie` | `possess_pie` | Return the active level viewport from simulation to player control. Poll `unreal_pie_status` for completion. |
 | `unreal_stop_pie` | `stop_pie` | End the PIE session. Always stop PIE before editing further. |
 
 Compiling proves a Blueprint is valid. Running it is the only thing that proves it works, which is
@@ -1361,6 +1363,8 @@ A game the user can see is mostly UI, and none of it used to be reachable throug
 | `unreal_scaffold_widget` | *(composite)* | Build a whole UI screen in one call: the Widget Blueprint and every element in it. |
 | `unreal_create_widget_blueprint` | `create_widget_blueprint` | Create a Widget Blueprint with a chosen root panel (CanvasPanel by default). |
 | `unreal_add_widget` | `add_widget` | Add a widget under the root or a named panel: TextBlock, Button, Image, ProgressBar, boxes, overlays. |
+| `unreal_move_widget` | `move_widget` | Reparent a widget, reorder it, move it into a named slot or set its Canvas position. |
+| `unreal_remove_widget` | `remove_widget` | Delete a widget and its descendants. Graph references require `force: true`. |
 | `unreal_list_widgets` | `list_widgets` | The whole widget tree in depth-first order, with each widget's class, parent, depth, and slot class. |
 | `unreal_set_widget_property` | `set_widget_property` | Set a property on a widget, or on its layout slot with `onSlot: true`. |
 
@@ -4668,7 +4672,7 @@ Write costs are measured by `npm run measure:cost`: a five-node build response i
 | edit | 8 | 3,153 |
 | ui | 5 | 1,942 |
 | maintenance | 5 | 1,513 |
-| materials | 4 | 1,411 |
+| materials | 10 | 3,527 |
 
 The uncomfortable result is the first row. `search` stands at ~1,244 tokens, so a model that follows
 `enable_tools`' own advice and turns on `core` is at ~11,671 — which is what `lazy` costs standing,

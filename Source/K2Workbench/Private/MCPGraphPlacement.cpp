@@ -8,9 +8,12 @@
 #include "K2Node_FunctionEntry.h"
 #include "K2Node_FunctionResult.h"
 #include "K2Node_Knot.h"
+#include "K2Node_VariableGet.h"
+#include "Layout/ArrangedChildren.h"
 #include "Misc/App.h"
 #include "NodeFactory.h"
 #include "SGraphNode.h"
+#include "SGraphPin.h"
 
 namespace K2GraphPlacement
 {
@@ -85,7 +88,9 @@ struct FBoxes
 	}
 };
 
-FIntPoint FindSlot(FIntPoint Point, FIntPoint Size, const TArray<FIntRect>& Obstacles, bool bRight)
+enum class ESlotDirection { Right, Down, Up };
+
+FIntPoint FindSlot(FIntPoint Point, FIntPoint Size, const TArray<FIntRect>& Obstacles, ESlotDirection Direction)
 {
 	for (;;)
 	{
@@ -94,7 +99,8 @@ FIntPoint FindSlot(FIntPoint Point, FIntPoint Size, const TArray<FIntRect>& Obst
 		for (const FIntRect& Box : Obstacles)
 		{
 			if (!Overlap(Candidate, Box)) continue;
-			if (bRight) Next.X = FMath::Max(Next.X, Box.Max.X + MinimumGap);
+			if (Direction == ESlotDirection::Right) Next.X = FMath::Max(Next.X, Box.Max.X + MinimumGap);
+			else if (Direction == ESlotDirection::Up) Next.Y = FMath::Min(Next.Y, Box.Min.Y - Size.Y - Gap);
 			else Next.Y = FMath::Max(Next.Y, Box.Max.Y + Gap);
 		}
 		if (Next == Point) return Point;
@@ -210,7 +216,29 @@ TArray<UEdGraphPin*, TInlineAllocator<2>> NeighborPins(const UEdGraphNode& Node,
 }
 }
 
-FIntPoint Measure(UEdGraphNode& Node)
+namespace
+{
+void MeasurePinImages(const SWidget& Widget, const FGeometry& Geometry, TMap<const SWidget*, const UEdGraphPin*>& Images,
+	TMap<const UEdGraphPin*, FIntPoint>& PinOffsets)
+{
+	if (const auto* Pin = Images.Find(&Widget))
+	{
+		const FVector2D Point = Geometry.LocalToAbsolute(Geometry.GetLocalSize() * 0.5f);
+		PinOffsets.Add(*Pin, FIntPoint(FMath::RoundToInt(Point.X), FMath::RoundToInt(Point.Y)));
+		Images.Remove(&Widget);
+	}
+	if (Images.IsEmpty()) return;
+	FArrangedChildren Children(EVisibility::Visible);
+	Widget.ArrangeChildren(Geometry, Children);
+	for (int32 Index = 0; Index < Children.Num() && !Images.IsEmpty(); ++Index)
+	{
+		const auto& Child = Children[Index];
+		MeasurePinImages(*Child.Widget, Child.Geometry, Images, PinOffsets);
+	}
+}
+}
+
+FIntPoint Measure(UEdGraphNode& Node, TMap<const UEdGraphPin*, FIntPoint>* PinOffsets)
 {
 	if (FApp::CanEverRender() && FSlateApplication::IsInitialized())
 	{
@@ -218,7 +246,23 @@ FIntPoint Measure(UEdGraphNode& Node)
 		{
 			Widget->SlatePrepass(1.0f);
 			const FVector2D Size = Widget->GetDesiredSize();
-			if (Size.X > 0 && Size.Y > 0) return FIntPoint(FMath::CeilToInt(Size.X), FMath::CeilToInt(Size.Y));
+			if (Size.X > 0 && Size.Y > 0)
+			{
+				if (PinOffsets)
+				{
+					TMap<const SWidget*, const UEdGraphPin*> PinImages;
+					for (UEdGraphPin* Pin : Node.Pins)
+					{
+						if (!Pin || Pin->bHidden) continue;
+						const auto PinWidget = Widget->FindWidgetForPin(Pin);
+						const auto Image = PinWidget ? PinWidget->GetPinImageWidget() : nullptr;
+						if (!Image) continue;
+						PinImages.Add(Image.Get(), Pin);
+					}
+					MeasurePinImages(*Widget, FGeometry::MakeRoot(Size, FSlateLayoutTransform()), PinImages, *PinOffsets);
+				}
+				return FIntPoint(FMath::CeilToInt(Size.X), FMath::CeilToInt(Size.Y));
+			}
 		}
 	}
 	if (Node.IsA<UK2Node_Knot>()) return FIntPoint(42, 24);
@@ -258,15 +302,68 @@ int32 AppendX(UEdGraph& Graph)
 	return Right;
 }
 
-void PlaceConnected(UEdGraph& Graph, UEdGraphNode& Node, UEdGraphNode& Anchor, bool bAfter)
+int32 PlaceNearConnections(UEdGraph& Graph, TSet<UEdGraphNode*>& Pending)
 {
+	if (Pending.IsEmpty()) return 0;
+
 	FBoxes Boxes;
-	const FIntPoint Size = Boxes.Size(Node);
-	const int32 X = bAfter ? Boxes.Rect(Anchor).Max.X + Gap : Anchor.NodePosX - Gap - Size.X;
-	Move(Node, FindSlot(FIntPoint(X, Anchor.NodePosY), Size, Boxes.Obstacles(Graph, {&Node}), false));
+	auto Obstacles = Boxes.Obstacles(Graph, Pending);
+	TArray<UEdGraphNode*> Remaining;
+	for (UEdGraphNode* Node : Graph.Nodes)
+	{
+		if (Pending.Contains(Node)) Remaining.Add(Node);
+	}
+
+	int32 Placed = 0;
+	int32 Progress;
+	do
+	{
+		Progress = 0;
+		for (UEdGraphNode*& Node : Remaining)
+		{
+			if (!Node) continue;
+			const bool bGetter = Node->IsA<UK2Node_VariableGet>();
+			UEdGraphNode* Anchor = nullptr;
+			int32 Priority = 0;
+			bool bAfter = false;
+			for (const UEdGraphPin* Pin : Node->Pins)
+			{
+				if (!Pin || (bGetter && Pin->Direction != EGPD_Output)) continue;
+				const int32 PinPriority = IsExec(*Pin) ? (Pin->Direction == EGPD_Input ? 3 : 2) : 1;
+				const auto* Linked = Pin->LinkedTo.FindByPredicate([&](const UEdGraphPin* Other)
+				{
+					return Other && Other->GetOwningNode() != Node && !Pending.Contains(Other->GetOwningNode());
+				});
+				if (Linked && PinPriority > Priority)
+				{
+					Priority = PinPriority;
+					Anchor = (*Linked)->GetOwningNode();
+					bAfter = Pin->Direction == EGPD_Input;
+				}
+			}
+			if (!Anchor) continue;
+			const FIntPoint Size = Boxes.Size(*Node);
+			const int32 X = bAfter ? Boxes.Rect(*Anchor).Max.X + Gap : Anchor->NodePosX - Gap - Size.X;
+			const FIntPoint Preferred(X, Anchor->NodePosY);
+			FIntPoint Slot = FindSlot(Preferred, Size, Obstacles, ESlotDirection::Down);
+			if (Slot != Preferred)
+			{
+				const FIntPoint Above = FindSlot(Preferred, Size, Obstacles, ESlotDirection::Up);
+				if (Preferred.Y - Above.Y < Slot.Y - Preferred.Y) Slot = Above;
+			}
+			Move(*Node, Slot);
+			Obstacles.Add(Boxes.Rect(*Node));
+			Pending.Remove(Node);
+			Node = nullptr;
+			++Progress;
+		}
+		Placed += Progress;
+	} while (Progress && !Pending.IsEmpty());
+	return Placed;
 }
 
-TArray<UEdGraphNode*> PlaceInserted(UEdGraph& Graph, UEdGraphPin& Source, UEdGraphPin& Destination, UEdGraphPin& InsertIn, UEdGraphPin& InsertOut)
+TArray<UEdGraphNode*> PlaceInserted(UEdGraph& Graph, UEdGraphPin& Source, UEdGraphPin& Destination,
+	UEdGraphPin& InsertIn, UEdGraphPin& InsertOut, const TSet<UEdGraphNode*>& Pending)
 {
 	UEdGraphNode* Before = Source.GetOwningNode();
 	UEdGraphNode* After = Destination.GetOwningNode();
@@ -295,28 +392,36 @@ TArray<UEdGraphNode*> PlaceInserted(UEdGraph& Graph, UEdGraphPin& Source, UEdGra
 	}
 	Size.X -= Gap;
 	const int32 Left = Boxes.Rect(*Before).Max.X;
-	const auto Existing = Boxes.Obstacles(Graph, StripSet);
-	FIntPoint Slot = FindSlot(FIntPoint(Left + Gap, Before->NodePosY), Size, Existing, true);
+	TSet<UEdGraphNode*> Excluded = StripSet;
+	for (UEdGraphNode* Node : Pending)
+	{
+		// Connected new nodes get their real positions after the exec strip has been placed.
+		if (Node->Pins.ContainsByPredicate([](const UEdGraphPin* Pin) { return Pin && !Pin->LinkedTo.IsEmpty(); }))
+		{
+			Excluded.Add(Node);
+		}
+	}
+	const auto Existing = Boxes.Obstacles(Graph, Excluded);
+	FIntPoint Slot = FindSlot(FIntPoint(Left + Gap, Before->NodePosY), Size, Existing, ESlotDirection::Right);
 	if (Slot.X + Size.X + MinimumGap > After->NodePosX)
 	{
-		Slot = FindSlot(FIntPoint(Left + MinimumGap, Before->NodePosY), Size, Existing, true);
+		Slot = FindSlot(FIntPoint(Left + MinimumGap, Before->NodePosY), Size, Existing, ESlotDirection::Right);
 	}
 	if (Slot.X + Size.X + MinimumGap > After->NodePosX)
 	{
 		if (After->NodePosX <= Before->NodePosX)
 		{
 			// A backward edge or loop already has its own layout. Use a free lane beside its source.
-			Slot = FindSlot(FIntPoint(Left + Gap, Before->NodePosY), Size, Existing, false);
+			Slot = FindSlot(FIntPoint(Left + Gap, Before->NodePosY), Size, Existing, ESlotDirection::Down);
 		}
 		else
 		{
-			TSet<UEdGraphNode*> Boundary = StripSet;
+			TSet<UEdGraphNode*> Boundary = Excluded;
 			Boundary.Add(Before);
 			const auto Tail = CollectTail(MakeArrayView(&After, 1), Boundary, bExec);
-			TSet<UEdGraphNode*> Excluded = StripSet;
 			Excluded.Append(Tail);
 			auto Fixed = Boxes.Obstacles(Graph, Excluded);
-			Slot = FindSlot(FIntPoint(Left + Gap, Before->NodePosY), Size, Fixed, false);
+			Slot = FindSlot(FIntPoint(Left + Gap, Before->NodePosY), Size, Fixed, ESlotDirection::Down);
 			Fixed.Add(FIntRect(Slot, Slot + Size));
 			TArray<FIntRect> Moving;
 			for (UEdGraphNode* Node : Tail) Moving.Add(Boxes.Rect(*Node));
@@ -330,6 +435,47 @@ TArray<UEdGraphNode*> PlaceInserted(UEdGraph& Graph, UEdGraphPin& Source, UEdGra
 		Slot.X += Boxes.Size(*Node).X + Gap;
 	}
 	return Strip;
+}
+
+int32 PlaceRewired(UEdGraph& Graph, TConstArrayView<FWire> RemovedWires, TSet<UEdGraphNode*>& Pending)
+{
+	if (Pending.IsEmpty()) return 0;
+
+	int32 Placed = 0;
+	for (const FWire& Wire : RemovedWires)
+	{
+		UEdGraphPin* Source = Wire.Source.Get();
+		UEdGraphPin* Destination = Wire.Destination.Get();
+		if (!Source || !Destination || !IsExec(*Source) || Source->LinkedTo.Num() != 1
+			|| Pending.Contains(Source->GetOwningNode()) || Pending.Contains(Destination->GetOwningNode())) continue;
+
+		UEdGraphPin* InsertIn = Source->LinkedTo[0];
+		UEdGraphPin* Input = InsertIn;
+		TSet<UEdGraphNode*> Visited;
+		while (Input && Pending.Contains(Input->GetOwningNode()) && !Visited.Contains(Input->GetOwningNode()))
+		{
+			UEdGraphNode* Node = Input->GetOwningNode();
+			Visited.Add(Node);
+			UEdGraphPin* Output = nullptr;
+			for (UEdGraphPin* Pin : Node->Pins)
+			{
+				if (!Pin || Pin->Direction != EGPD_Output || !IsExec(*Pin) || Pin->LinkedTo.IsEmpty()) continue;
+				if (Output || Pin->LinkedTo.Num() != 1)
+				{
+					Output = nullptr;
+					break;
+				}
+				Output = Pin;
+			}
+			Input = Output ? Output->LinkedTo[0] : nullptr;
+			if (Input != Destination) continue;
+		for (UEdGraphNode* Inserted : PlaceInserted(Graph, *Source, *Destination, *InsertIn, *Output, Pending))
+			{
+				Placed += Pending.Remove(Inserted);
+			}
+		}
+	}
+	return Placed;
 }
 
 TOptional<FRemoval> CaptureRemoval(UEdGraphNode& Node)
@@ -447,9 +593,22 @@ int32 ArrangeNewFunction(UEdGraph& Graph)
 		Bottom = FMath::Max(Bottom, Y);
 	}
 	X = Origin.X;
+	TSet<UEdGraphNode*> Getters;
 	for (UEdGraphNode* Node : Graph.Nodes)
 	{
 		if (!IsBox(Node) || Columns.Contains(Node)) continue;
+		if (Node->IsA<UK2Node_VariableGet>())
+		{
+			Getters.Add(Node);
+			continue;
+		}
+		Moved += Move(*Node, FIntPoint(X, Bottom));
+		X += Boxes.Size(*Node).X + Gap;
+	}
+	Moved += PlaceNearConnections(Graph, Getters);
+	for (UEdGraphNode* Node : Graph.Nodes)
+	{
+		if (!Getters.Contains(Node)) continue;
 		Moved += Move(*Node, FIntPoint(X, Bottom));
 		X += Boxes.Size(*Node).X + Gap;
 	}

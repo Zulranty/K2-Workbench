@@ -92,6 +92,8 @@ const SLOW_COMMANDS_MS: Record<string, number> = {
   k2_apply_blueprint_patch: 180_000,
   refresh_blueprint: 180_000,
   get_project_overview: 180_000,
+  index_project: 180_000,
+  start_pie: 180_000,
   search_project: 180_000,
   find_references: 180_000,
   find_node: 180_000,
@@ -342,7 +344,7 @@ export class UnrealBridgeClient {
   async send<T = unknown>(cmd: string, rawParams?: Record<string, unknown>): Promise<T> {
     // Refused before anything is sent, so "nothing was changed" is a fact rather than a hope. The
     // same choke point the path expansion and the change journal use.
-    if (this.readOnly && isWrite(cmd)) {
+    if (this.readOnly && isWrite(cmd, rawParams)) {
       throw new Error(
         `read_only_session: "${cmd}" changes the project and this session is read-only, so nothing ` +
           `was sent. Reads are unaffected - list, read, find, describe, search, and every audit and ` +

@@ -7,39 +7,39 @@
 // `npm run measure:groups` fails when they drift, because a stale number here is worse than none.
 
 /** Tool-definition tokens standing on the `search` profile before anything is enabled. */
-export const SEARCH_BASELINE_TOKENS = 2041;
+export const SEARCH_BASELINE_TOKENS = 2111;
 
 /** Tokens added by enabling each group. */
 export const GROUP_COST_TOKENS: Record<string, number> = {
-  core: 11118,
+  core: 11060,
   ai: 294,
   anim: 1678,
   cine: 299,
-  cpp: 840,
-  data: 6098,
-  edit: 6105,
-  epic: 373,
+  cpp: 841,
+  data: 6108,
+  edit: 6095,
+  epic: 377,
   input: 1307,
-  maintenance: 5777,
-  materials: 2283,
-  runtime: 3709,
-  scene: 5631,
-  ui: 2032,
+  maintenance: 5778,
+  materials: 3527,
+  runtime: 3736,
+  scene: 5604,
+  ui: 3555,
   vfx: 698,
-  workbench: 908,
+  workbench: 971,
 };
 
 /** Everything enabled at once, for the rare job that genuinely needs the whole surface. */
-export const ALL_GROUPS_TOKENS = 51190;
+export const ALL_GROUPS_TOKENS = 54034;
 
 /** Naming the eight tools one Blueprint feature needs, instead of enabling the `core` group. */
-export const FEATURE_SET_TOKENS = 5889;
+export const FEATURE_SET_TOKENS = 5907;
 
 /** Standing cost of each preset, enabled on its own from the `search` baseline. */
 export const PRESET_COST_TOKENS: Record<string, number> = {
-  diagnose: 11609,
-  feature: 9057,
-  ui: 7210,
-  data: 7789,
-  cpp: 5511,
+  diagnose: 11665,
+  feature: 9077,
+  ui: 8774,
+  data: 7870,
+  cpp: 5588,
 };

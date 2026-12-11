@@ -1,4 +1,6 @@
 #include "MCPCommandHandler.h"
+#include "MCPWidgetGuids.h"
+#include "Misc/OutputDeviceNull.h"
 #include "ImageUtils.h"
 #include "EdGraphToken.h"
 #include "Logging/TokenizedMessage.h"
@@ -79,6 +81,8 @@
 #include "Engine/World.h"
 #include "GameFramework/WorldSettings.h"
 #include "GameFramework/GameModeBase.h"
+#include "GameFramework/PlayerController.h"
+#include "GameFramework/SpectatorPawn.h"
 #include "GameMapsSettings.h"
 #include "GameFramework/InputSettings.h"
 #include "Settings/LevelEditorPlaySettings.h"
@@ -317,8 +321,15 @@ namespace
 			}
 		}
 
+		if (auto* Blueprint = Cast<UBlueprint>(Asset); Blueprint && !MCPWidgetGuids::Prepare(*Blueprint, OutError))
+		{
+			return false;
+		}
+		FOutputDeviceNull SaveError;
 		FSavePackageArgs SaveArgs;
 		SaveArgs.TopLevelFlags = RF_Public | RF_Standalone;
+		SaveArgs.Error = &SaveError;
+		SaveArgs.SaveFlags = SAVE_NoError;
 
 		const bool bSaved = UPackage::SavePackage(Package, Asset, *PackageFileName, SaveArgs);
 		if (!bSaved)
@@ -378,21 +389,22 @@ static void SetRoundedNumberField(const TSharedPtr<FJsonObject>& Object, const F
 	Object->SetNumberField(Field, FCString::Atod(*Formatted));
 }
 
-static void NotifyConnectionChanged(UEdGraphPin* Pin)
+static void NotifyConnectionChanged(const FEdGraphPinReference& Reference)
 {
+	UEdGraphPin* Pin = Reference.Get();
 	if (!Pin)
 	{
 		return;
 	}
 	UEdGraphNode* Owner = Pin->GetOwningNode();
-	if (!Owner)
-	{
-		return;
-	}
 	Owner->PinConnectionListChanged(Pin);
-	if (UK2Node* AsK2 = Cast<UK2Node>(Owner))
+	// A node can recombine or reconstruct pins in response to the first notification.
+	if (UEdGraphPin* CurrentPin = Reference.Get())
 	{
-		AsK2->NotifyPinConnectionListChanged(Pin);
+		if (UK2Node* AsK2 = Cast<UK2Node>(CurrentPin->GetOwningNode()))
+		{
+			AsK2->NotifyPinConnectionListChanged(CurrentPin);
+		}
 	}
 }
 
@@ -614,13 +626,15 @@ static bool IsPathDestructiveCommand(const FString& Cmd)
 	static const TSet<FString> Destructive = {
 		TEXT("create_blueprint"), TEXT("create_widget_blueprint"), TEXT("create_struct"),
 		TEXT("create_enum"), TEXT("create_level"), TEXT("create_material"),
-		TEXT("create_material_instance"), TEXT("create_function"), TEXT("add_node"),
+		TEXT("create_material_instance"), TEXT("build_material_graph"), TEXT("k2_material_patch"), TEXT("k2_material_instance"),
+		TEXT("create_function"), TEXT("add_node"),
 		TEXT("connect_pins"), TEXT("set_pin_default_value"), TEXT("remove_node"),
 		TEXT("add_variable"), TEXT("build_graph"), TEXT("k2_apply_blueprint_patch"), TEXT("organize_graph"), TEXT("save_blueprint"),
-		TEXT("k2_layout_selection"),
+		TEXT("k2_layout_selection"), TEXT("k2_blueprint_structure"),
+		TEXT("k2_blueprint_timeline"), TEXT("k2_blueprint_refactor"),
 		TEXT("delete_asset"), TEXT("refresh_blueprint"), TEXT("add_component"),
 		TEXT("set_component_property"), TEXT("set_class_default"), TEXT("add_widget"),
-		TEXT("set_widget_property"), TEXT("add_struct_field"), TEXT("set_material_parameter"),
+		TEXT("k2_widget_patch"), TEXT("move_widget"), TEXT("remove_widget"), TEXT("set_widget_property"), TEXT("add_struct_field"), TEXT("set_material_parameter"),
 		TEXT("save_asset"), TEXT("read_asset_properties"), TEXT("set_asset_property"),
 		TEXT("read_class_defaults"), TEXT("read_anim_blueprint"), TEXT("read_behavior_tree"), TEXT("read_niagara_system"), TEXT("trace_variable"), TEXT("trace_function_calls"), TEXT("find_broken_names"),
 		TEXT("create_data_table"), TEXT("add_data_table_row"),
@@ -632,6 +646,21 @@ static bool IsPathDestructiveCommand(const FString& Cmd)
 static bool CheckWritePathsAllowed(const FString& Cmd, const TSharedPtr<FJsonObject>& Params, FString& OutError)
 {
 	if (!Params.IsValid() || !IsPathDestructiveCommand(Cmd))
+	{
+		return true;
+	}
+	if (Cmd == TEXT("k2_material_instance"))
+	{
+		FString Action;
+		if (!Params->HasField(TEXT("action"))
+			|| (Params->TryGetStringField(TEXT("action"), Action) && Action == TEXT("inspect")))
+		{
+			return true;
+		}
+	}
+	FString BlueprintAction;
+	if ((Cmd == TEXT("k2_blueprint_structure") || Cmd == TEXT("k2_blueprint_timeline"))
+		&& Params->TryGetStringField(TEXT("action"), BlueprintAction) && BlueprintAction == TEXT("inspect"))
 	{
 		return true;
 	}
@@ -649,6 +678,10 @@ static bool CheckWritePathsAllowed(const FString& Cmd, const TSharedPtr<FJsonObj
 		{
 			Candidates.Add(Single);
 		}
+	}
+	if (Cmd == TEXT("k2_blueprint_refactor") && Params->TryGetStringField(TEXT("targetPath"), Single) && !Single.IsEmpty())
+	{
+		Candidates.Add(Single);
 	}
 	const TArray<TSharedPtr<FJsonValue>>* PathArray = nullptr;
 	if (Params->TryGetArrayField(TEXT("paths"), PathArray))
@@ -838,7 +871,20 @@ TSharedRef<FJsonObject> FMCPCommandHandler::Dispatch(const TSharedRef<FJsonObjec
 		{TEXT("k2_texture_png"), HandleTexturePng},
 		{TEXT("k2_blueprint_snapshot"), HandleBlueprintSnapshot},
 		{TEXT("k2_layout_selection"), HandleLayoutSelection},
+		{TEXT("k2_blueprint_structure"), HandleBlueprintStructure},
+		{TEXT("k2_blueprint_timeline"), HandleBlueprintTimeline},
+		{TEXT("k2_blueprint_debug"), HandleBlueprintDebug},
+		{TEXT("k2_blueprint_refactor"), HandleBlueprintRefactor},
 		{TEXT("k2_frame"), HandleViewportFrame},
+		{TEXT("k2_material_inspect"), HandleMaterialInspect},
+		{TEXT("k2_material_patch"), HandleMaterialPatch},
+		{TEXT("k2_material_instance"), HandleMaterialInstance},
+		{TEXT("k2_material_preview"), HandleMaterialPreview},
+		{TEXT("build_material_graph"), HandleBuildMaterialGraph},
+		{TEXT("create_material"), HandleCreateMaterial},
+		{TEXT("create_material_instance"), HandleCreateMaterialInstance},
+		{TEXT("set_material_parameter"), HandleSetMaterialParameter},
+		{TEXT("list_material_parameters"), HandleListMaterialParameters},
 	};
 	if (const FEditorWorkflow* Handler = EditorWorkflows.Find(Cmd))
 	{
@@ -984,6 +1030,10 @@ TSharedRef<FJsonObject> FMCPCommandHandler::Dispatch(const TSharedRef<FJsonObjec
 	{
 		Response = HandleStartPie(Params);
 	}
+	else if (Cmd == TEXT("index_project"))
+	{
+		Response = HandleIndexProject(Params);
+	}
 	else if (Cmd == TEXT("stop_pie"))
 	{
 		Response = HandleStopPie(Params);
@@ -1027,6 +1077,10 @@ TSharedRef<FJsonObject> FMCPCommandHandler::Dispatch(const TSharedRef<FJsonObjec
 	else if (Cmd == TEXT("pie_status"))
 	{
 		Response = HandlePieStatus(Params);
+	}
+	else if (Cmd == TEXT("possess_pie"))
+	{
+		Response = HandlePossessPie(Params);
 	}
 	else if (Cmd == TEXT("refresh_blueprint"))
 	{
@@ -1200,6 +1254,26 @@ TSharedRef<FJsonObject> FMCPCommandHandler::Dispatch(const TSharedRef<FJsonObjec
 	{
 		Response = HandleAddWidget(Params);
 	}
+	else if (Cmd == TEXT("k2_widget_inspect"))
+	{
+		Response = HandleWidgetInspect(Params);
+	}
+	else if (Cmd == TEXT("k2_widget_patch"))
+	{
+		Response = HandleWidgetPatch(Params);
+	}
+	else if (Cmd == TEXT("k2_widget_preview"))
+	{
+		Response = HandleWidgetPreview(Params);
+	}
+	else if (Cmd == TEXT("move_widget"))
+	{
+		Response = HandleMoveWidget(Params);
+	}
+	else if (Cmd == TEXT("remove_widget"))
+	{
+		Response = HandleRemoveWidget(Params);
+	}
 	else if (Cmd == TEXT("list_widgets"))
 	{
 		Response = HandleListWidgets(Params);
@@ -1259,26 +1333,6 @@ TSharedRef<FJsonObject> FMCPCommandHandler::Dispatch(const TSharedRef<FJsonObjec
 	else if (Cmd == TEXT("import_asset"))
 	{
 		Response = HandleImportAsset(Params);
-	}
-	else if (Cmd == TEXT("build_material_graph"))
-	{
-		Response = HandleBuildMaterialGraph(Params);
-	}
-	else if (Cmd == TEXT("create_material"))
-	{
-		Response = HandleCreateMaterial(Params);
-	}
-	else if (Cmd == TEXT("create_material_instance"))
-	{
-		Response = HandleCreateMaterialInstance(Params);
-	}
-	else if (Cmd == TEXT("set_material_parameter"))
-	{
-		Response = HandleSetMaterialParameter(Params);
-	}
-	else if (Cmd == TEXT("list_material_parameters"))
-	{
-		Response = HandleListMaterialParameters(Params);
 	}
 	else if (Cmd == TEXT("list_actors"))
 	{
@@ -1789,6 +1843,11 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleAddNode(const TSharedPtr<FJson
 // holds a transaction (the batch path), bOpenTransaction is false so this does not nest one.
 TSharedRef<FJsonObject> FMCPCommandHandler::AddNodeCore(UBlueprint* Blueprint, UEdGraph* Graph, const TSharedPtr<FJsonObject>& Params, bool bOpenTransaction)
 {
+	const auto* Schema = Graph ? Cast<UEdGraphSchema_K2>(Graph->GetSchema()) : nullptr;
+	if (!Schema)
+	{
+		return MakeErrorResponse(TEXT("unsupported_graph_schema: Blueprint nodes require a K2 graph"));
+	}
 	UClass* ComponentClass = nullptr;
 	FName DelegateFunction;
 	FString NodeType;
@@ -2416,7 +2475,6 @@ TSharedRef<FJsonObject> FMCPCommandHandler::AddNodeCore(UBlueprint* Blueprint, U
 	NewNode->AllocateDefaultPins();
 	if (ComponentClass)
 	{
-		const auto* Schema = CastChecked<UEdGraphSchema_K2>(Graph->GetSchema());
 		Schema->TrySetDefaultObject(*NewNode->FindPinChecked(TEXT("Class")), ComponentClass);
 	}
 
@@ -2544,12 +2602,14 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleConnectPins(const TSharedPtr<F
 	TargetNode->Modify();
 
 	const FString Displaced = DescribeDisplacedLinks(SourcePin);
+	const FEdGraphPinReference SourceReference(SourcePin);
+	const FEdGraphPinReference TargetReference(TargetPin);
 	const bool bConnected = Schema->TryCreateConnection(SourcePin, TargetPin);
 	if (bConnected)
 	{
 		// Same reason as in build_graph: a wildcard pin only learns its type when the node is told.
-		NotifyConnectionChanged(SourcePin);
-		NotifyConnectionChanged(TargetPin);
+		NotifyConnectionChanged(SourceReference);
+		NotifyConnectionChanged(TargetReference);
 	}
 	if (!bConnected)
 	{
@@ -2636,6 +2696,7 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleSetPinDefaultValue(const TShar
 	const FScopedTransaction Transaction(NSLOCTEXT("K2Workbench", "MCPSetPinDefault", "MCP: Set Pin Default Value"));
 	Node->Modify();
 	Blueprint->Modify();
+	const FEdGraphPinReference Reference(Pin);
 
 	// Object/class pins store their default in DefaultObject, not DefaultValue, so an
 	// asset reference ("/Game/X/SK_Foo.SK_Foo") must be resolved and set there. Writing
@@ -2687,7 +2748,10 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleSetPinDefaultValue(const TShar
 	 *
 	 * Reading the pin back costs nothing and turns a confident falsehood into a fact.
 	 */
-	const FString Landed = Pin->DefaultObject ? Pin->DefaultObject->GetPathName() : Pin->DefaultValue;
+	const UEdGraphPin* CurrentPin = Reference.Get();
+	const FString Landed = CurrentPin
+		? (CurrentPin->DefaultObject ? CurrentPin->DefaultObject->GetPathName() : CurrentPin->DefaultValue)
+		: FString();
 	const bool bLanded = !Landed.IsEmpty();
 	Result->SetBoolField(TEXT("set"), bLanded);
 	Result->SetStringField(TEXT("pin"), PinName);
@@ -2771,6 +2835,11 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleAddVariable(const TSharedPtr<F
 		!Params->TryGetStringField(TEXT("type"), TypeStr))
 	{
 		return MakeErrorResponse(TEXT("missing_param: path, variableName, type are required"));
+	}
+	if (VariableName.Len() >= NAME_SIZE)
+	{
+		return MakeErrorResponse(FString::Printf(
+			TEXT("variable_name_too_long: %d characters, limit is %d"), VariableName.Len(), NAME_SIZE - 1));
 	}
 
 	FString Category, DefaultValue;
@@ -3572,8 +3641,9 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleCompileBlueprint(const TShared
 		return MakeErrorResponse(LoadError);
 	}
 
+	if (!MCPWidgetGuids::Prepare(*Blueprint, LoadError)) return MakeErrorResponse(LoadError);
 	FCompilerResultsLog ResultsLog;
-	FKismetEditorUtilities::CompileBlueprint(Blueprint, EBlueprintCompileOptions::None, &ResultsLog);
+	FKismetEditorUtilities::CompileBlueprint(Blueprint, EBlueprintCompileOptions::SkipSave, &ResultsLog);
 
 	TArray<FString> FailingNodeIds;
 	TArray<TSharedPtr<FJsonValue>> MessageArray = CompileMessagesToJson(ResultsLog, FailingNodeIds);
@@ -4548,12 +4618,14 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleBuildGraph(const TSharedPtr<FJ
 	// connections exist. Without this they are all created at the graph origin, which on a large
 	// existing graph means every new wire crosses the whole canvas - reported by someone opening their
 	// Blueprint and finding spaghetti where a tidy graph had been.
-	TArray<UEdGraphNode*> UnplacedNodes;
+	TSet<UEdGraphNode*> UnplacedNodes;
 	// Near-miss pin names that were accepted, so the caller learns the real ones instead of being
 	// quietly carried. Silent forgiveness teaches a model nothing and hides real mistakes.
 	TArray<FString> PinCorrections;
 	int32 DefaultsSet = 0;
 	int32 FunctionLayoutMoved = 0;
+	int32 NodesPlaced = 0;
+	TArray<TSharedPtr<FJsonValue>> PositionedRefs;
 	/** Defaults that reported set and kept nothing, so the reply can say so instead of counting them. */
 	TArray<FString> UnlandedDefaults;
 
@@ -4578,12 +4650,15 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleBuildGraph(const TSharedPtr<FJ
 		{
 			PreexistingNodes.Add(Existing);
 		}
-		TArray<TPair<UEdGraphPin*, UEdGraphPin*>> MadeLinks;
+		TArray<K2GraphPlacement::FWire> MadeLinks;
+		TArray<K2GraphPlacement::FWire> OriginalExecWires;
 		TMap<UK2Node_CreateDelegate*, FName> DelegateHandlers;
 		struct FSavedDefault
 		{
-			UEdGraphPin* Pin;
-			FString OldValue;
+			FEdGraphPinReference Pin;
+			FString Value;
+			TWeakObjectPtr<UObject> Object;
+			FText Text;
 		};
 		TArray<FSavedDefault> SavedDefaults;
 
@@ -4591,13 +4666,21 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleBuildGraph(const TSharedPtr<FJ
 		{
 			for (int32 i = SavedDefaults.Num() - 1; i >= 0; --i)
 			{
-				SavedDefaults[i].Pin->DefaultValue = SavedDefaults[i].OldValue;
-			}
-			for (const TPair<UEdGraphPin*, UEdGraphPin*>& Link : MadeLinks)
-			{
-				if (Link.Key && Link.Value)
+				const FSavedDefault& Default = SavedDefaults[i];
+				if (UEdGraphPin* Pin = Default.Pin.Get())
 				{
-					Link.Key->BreakLinkTo(Link.Value);
+					Pin->DefaultValue = Default.Value;
+					Pin->DefaultObject = Default.Object.Get();
+					Pin->DefaultTextValue = Default.Text;
+				}
+			}
+			for (const K2GraphPlacement::FWire& Link : MadeLinks)
+			{
+				auto* Source = Link.Source.Get();
+				auto* Destination = Link.Destination.Get();
+				if (Source && Destination)
+				{
+					Source->BreakLinkTo(Destination);
 				}
 			}
 			TArray<UEdGraphNode*> NodesSnapshot = Graph->Nodes;
@@ -4607,6 +4690,15 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleBuildGraph(const TSharedPtr<FJ
 				{
 					Node->BreakAllNodeLinks();
 					FBlueprintEditorUtils::RemoveNode(Blueprint, Node, /*bDontRecompile=*/true);
+				}
+			}
+			for (const K2GraphPlacement::FWire& Wire : OriginalExecWires)
+			{
+				auto* Source = Wire.Source.Get();
+				auto* Destination = Wire.Destination.Get();
+				if (Source && Destination && !Source->LinkedTo.Contains(Destination))
+				{
+					Source->MakeLinkTo(Destination);
 				}
 			}
 			FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
@@ -4769,6 +4861,30 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleBuildGraph(const TSharedPtr<FJ
 					RollbackBatch();
 					return MakeErrorResponse(FString::Printf(TEXT("connection %d incompatible_pins: %s"), i, *ConnectResponse.Message.ToString()));
 				}
+				if (SourcePin->PinType.PinCategory == UEdGraphSchema_K2::PC_Exec)
+				{
+					if (PreexistingNodes.Contains(SourceNode))
+					{
+						for (UEdGraphPin* Linked : SourcePin->LinkedTo)
+						{
+							if (Linked && PreexistingNodes.Contains(Linked->GetOwningNode()))
+							{
+								OriginalExecWires.Add({FEdGraphPinReference(SourcePin), FEdGraphPinReference(Linked)});
+							}
+						}
+					}
+					if (PreexistingNodes.Contains(TargetNode))
+					{
+						for (UEdGraphPin* Linked : TargetPin->LinkedTo)
+							{
+								if (Linked && PreexistingNodes.Contains(Linked->GetOwningNode()))
+								{
+								OriginalExecWires.Add({FEdGraphPinReference(Linked), FEdGraphPinReference(TargetPin)});
+							}
+						}
+					}
+				}
+				const K2GraphPlacement::FWire Wire{FEdGraphPinReference(SourcePin), FEdGraphPinReference(TargetPin)};
 				if (!Schema->TryCreateConnection(SourcePin, TargetPin))
 				{
 					RollbackBatch();
@@ -4785,9 +4901,9 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleBuildGraph(const TSharedPtr<FJ
 				// Found by trying to build a real function that removes an int from an array. It makes
 				// the entire Array/Map/Set family unbuildable through this bridge, which is a large hole
 				// for a tool whose whole job is authoring graphs.
-				NotifyConnectionChanged(SourcePin);
-				NotifyConnectionChanged(TargetPin);
-				MadeLinks.Add(TPair<UEdGraphPin*, UEdGraphPin*>(SourcePin, TargetPin));
+				NotifyConnectionChanged(Wire.Source);
+				NotifyConnectionChanged(Wire.Destination);
+				MadeLinks.Add(Wire);
 				++ConnectionsMade;
 				if (!DisplacedBefore.IsEmpty())
 				{
@@ -4837,7 +4953,8 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleBuildGraph(const TSharedPtr<FJ
 					return MakeErrorResponse(FString::Printf(TEXT("pinDefault %d: pin_is_connected: %s"), i, *PinName));
 				}
 				Node->Modify();
-				SavedDefaults.Add({ Pin, Pin->DefaultValue });
+				const FEdGraphPinReference Reference(Pin);
+				SavedDefaults.Add({Reference, Pin->DefaultValue, Pin->DefaultObject, Pin->DefaultTextValue});
 				if (Pin->PinType.PinCategory == UEdGraphSchema_K2::PC_Object ||
 					Pin->PinType.PinCategory == UEdGraphSchema_K2::PC_Class ||
 					Pin->PinType.PinCategory == UEdGraphSchema_K2::PC_SoftObject ||
@@ -4861,7 +4978,8 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleBuildGraph(const TSharedPtr<FJ
 				}
 				// Counted only when it landed. `pinDefaultsSet: 5` while one of the five kept nothing
 				// is the report that let this go unnoticed through an entire feature build.
-				if (Pin->DefaultObject != nullptr || !Pin->DefaultValue.IsEmpty())
+				const UEdGraphPin* CurrentPin = Reference.Get();
+				if (CurrentPin && (CurrentPin->DefaultObject != nullptr || !CurrentPin->DefaultValue.IsEmpty()))
 				{
 					++DefaultsSet;
 				}
@@ -4894,6 +5012,19 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleBuildGraph(const TSharedPtr<FJ
 			FunctionLayoutMoved = K2GraphPlacement::ArrangeNewFunction(*Graph);
 			if (FunctionLayoutMoved > 0) Graph->NotifyGraphChanged();
 		}
+		else
+		{
+			NodesPlaced = K2GraphPlacement::PlaceRewired(*Graph, OriginalExecWires, UnplacedNodes);
+			NodesPlaced += K2GraphPlacement::PlaceNearConnections(*Graph, UnplacedNodes);
+			for (const auto& Entry : RefMap)
+			{
+				if (!UnplacedNodes.Contains(Entry.Value))
+				{
+					PositionedRefs.Add(MakeShared<FJsonValueString>(Entry.Key));
+				}
+			}
+			if (NodesPlaced > 0) Graph->NotifyGraphChanged();
+		}
 		FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
 	}
 
@@ -4907,42 +5038,8 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleBuildGraph(const TSharedPtr<FJ
 				TEXT("it fails at runtime as \"nothing happens\". Read the node back before relying on it."),
 				UnlandedDefaults.Num(), *FString::Join(UnlandedDefaults, TEXT(", "))));
 	}
-	// Put the new nodes where their wires are.
-	//
-	// Averaging the neighbours rather than picking one: a node feeding a Set and reading a Get belongs
-	// between them. The offset pushes a pure data node left of the thing it feeds, which is the
-	// direction Blueprint reads, and staggers siblings so they do not stack on one another.
-	int32 Staggered = 0;
-	for (UEdGraphNode* Node : UnplacedNodes)
-	{
-		if (!Node)
-		{
-			continue;
-		}
-		int64 SumX = 0;
-		int64 SumY = 0;
-		int32 Neighbours = 0;
-		for (UEdGraphPin* Pin : Node->Pins)
-		{
-			for (UEdGraphPin* Linked : Pin->LinkedTo)
-			{
-				if (Linked && Linked->GetOwningNode() && !UnplacedNodes.Contains(Linked->GetOwningNode()))
-				{
-					SumX += Linked->GetOwningNode()->NodePosX;
-					SumY += Linked->GetOwningNode()->NodePosY;
-					++Neighbours;
-				}
-			}
-		}
-		if (Neighbours == 0)
-		{
-			continue;
-		}
-		Node->NodePosX = static_cast<int32>(SumX / Neighbours) - 320;
-		Node->NodePosY = static_cast<int32>(SumY / Neighbours) + Staggered * 90;
-		++Staggered;
-	}
-	Result->SetNumberField(TEXT("nodesPlacedNearTheirConnections"), Staggered);
+	Result->SetNumberField(TEXT("nodesPlacedNearTheirConnections"), NodesPlaced);
+	if (!PositionedRefs.IsEmpty()) Result->SetArrayField(TEXT("positionedRefs"), PositionedRefs);
 
 	Result->SetNumberField(TEXT("connectionsMade"), ConnectionsMade);
 	if (DisplacedReports.Num() > 0)
@@ -4975,8 +5072,10 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleBuildGraph(const TSharedPtr<FJ
 	Params->TryGetBoolField(TEXT("compile"), bCompile);
 	if (bCompile)
 	{
+		FString GuidError;
+		if (!MCPWidgetGuids::Prepare(*Blueprint, GuidError)) return MakeErrorResponse(GuidError);
 		FCompilerResultsLog CompileResults;
-		FKismetEditorUtilities::CompileBlueprint(Blueprint, EBlueprintCompileOptions::None, &CompileResults);
+		FKismetEditorUtilities::CompileBlueprint(Blueprint, EBlueprintCompileOptions::SkipSave, &CompileResults);
 
 		TSharedRef<FJsonObject> CompileObj = MakeShared<FJsonObject>();
 		CompileObj->SetNumberField(TEXT("errorCount"), CompileResults.NumErrors);
@@ -5117,8 +5216,11 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleCreateLevel(const TSharedPtr<F
 	UPackage* Package = NewWorld->GetOutermost();
 	Package->MarkPackageDirty();
 	const FString FileName = FPackageName::LongPackageNameToFilename(Package->GetName(), FPackageName::GetMapPackageExtension());
+	FOutputDeviceNull SaveError;
 	FSavePackageArgs SaveArgs;
 	SaveArgs.TopLevelFlags = RF_Public | RF_Standalone;
+	SaveArgs.Error = &SaveError;
+	SaveArgs.SaveFlags = SAVE_NoError;
 	const bool bSaved = UPackage::SavePackage(Package, NewWorld, *FileName, SaveArgs);
 
 	TSharedRef<FJsonObject> Result = MakeShared<FJsonObject>();
@@ -5352,6 +5454,28 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleAddInputMapping(const TSharedP
 	return MakeOkResponse(Result);
 }
 
+TSharedRef<FJsonObject> FMCPCommandHandler::HandleIndexProject(const TSharedPtr<FJsonObject>& Params)
+{
+	bool bRebuild = false;
+	if (Params)
+	{
+		Params->TryGetBoolField(TEXT("rebuild"), bRebuild);
+	}
+	FMCPProjectIndex& Index = FMCPProjectIndex::Get();
+	if (bRebuild)
+	{
+		Index.RebuildFull();
+	}
+	else
+	{
+		Index.EnsureBuilt();
+	}
+	const auto Result = MakeShared<FJsonObject>();
+	Result->SetNumberField(TEXT("blueprintCount"), Index.GetIndexedBlueprintCount());
+	Result->SetBoolField(TEXT("assetRegistryStillScanning"), FAssetRegistryModule::GetRegistry().IsLoadingAssets());
+	return MakeOkResponse(Result);
+}
+
 TSharedRef<FJsonObject> FMCPCommandHandler::HandleStartPie(const TSharedPtr<FJsonObject>& Params)
 {
 	if (!GEditor)
@@ -5377,33 +5501,27 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleStartPie(const TSharedPtr<FJso
 		SessionParams.DestinationSlateViewport = TWeakPtr<IAssetViewport>(Viewport);
 	}
 
-	// Refuse rather than start something a dialog will stop.
-	//
-	// A Blueprint with compiler errors makes the editor put up a modal - "the following blueprints
-	// have unresolved compiler errors, are you sure you want to Play in Editor?" - and wait for a
-	// human. Nothing here can see a modal or dismiss one, so RequestPlaySession returned happily,
-	// this command answered "requested: true", and PIE never started. Every runtime tool downstream
-	// then reported "no game is running", which is true and completely unhelpful, and the reason was
-	// on the person's screen the whole time.
-	//
-	// Asked of the index, not of TObjectIterator. The iterator sees only LOADED objects, and on a
-	// freshly started editor almost nothing is loaded - the first version of this check found zero
-	// broken Blueprints in a project with fifteen and let PIE start straight into the modal it
-	// exists to prevent. The index loads every Blueprint under /Game, which is the set the editor's
-	// own dialog complains about.
+	bool bIgnoreCompileErrors = false;
+	if (Params)
+	{
+		Params->TryGetBoolField(TEXT("ignoreCompileErrors"), bIgnoreCompileErrors);
+	}
+	// Retain the checked path for callers that explicitly requested the legacy override.
+	bool bCheckProjectCompileErrors = bIgnoreCompileErrors;
+	if (Params)
+	{
+		Params->TryGetBoolField(TEXT("checkProjectCompileErrors"), bCheckProjectCompileErrors);
+	}
+	// The default leaves compilation and prompts to the editor. The optional K2 preflight
+	// needs the full index to detect errors in unloaded Blueprints.
 	TArray<FString> StartedDespiteErrors;
+	if (bCheckProjectCompileErrors)
 	{
 		FMCPProjectIndex& Index = FMCPProjectIndex::Get();
 		Index.EnsureBuilt();
 		const TArray<FString> Broken = Index.GetBlueprintsWithErrors(20);
 		if (Broken.Num() > 0)
 		{
-			bool bIgnoreCompileErrors = false;
-			if (Params.IsValid())
-			{
-				Params->TryGetBoolField(TEXT("ignoreCompileErrors"), bIgnoreCompileErrors);
-			}
-
 			if (!bIgnoreCompileErrors)
 			{
 				TSharedRef<FJsonObject> Refusal = MakeShared<FJsonObject>();
@@ -5496,6 +5614,7 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleStartPie(const TSharedPtr<FJso
 	TSharedRef<FJsonObject> Result = MakeShared<FJsonObject>();
 	Result->SetBoolField(TEXT("requested"), true);
 	Result->SetBoolField(TEXT("viewport"), bViewport);
+	Result->SetBoolField(TEXT("projectCompileCheckSkipped"), !bCheckProjectCompileErrors);
 	// Never let a degraded run look like a clean one. If the session only started because the
 	// caller waved past broken Blueprints, the reply says so and names them - anything odd in that
 	// session should be weighed against this before it is treated as a finding.
@@ -5537,12 +5656,70 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleStopPie(const TSharedPtr<FJson
 	return MakeOkResponse(Result);
 }
 
+namespace
+{
+	bool HasPossessViewport(const UEditorEngine& Editor)
+	{
+		// Match the first non-dedicated PIE world used by the engine's Possess/Eject toggle.
+		for (const FWorldContext& Context : Editor.GetWorldContexts())
+		{
+			if (Context.WorldType == EWorldType::PIE && !Context.RunAsDedicated)
+			{
+				const FSlatePlayInEditorInfo* SlateInfo = Editor.SlatePlayInEditorMap.Find(Context.ContextHandle);
+				return SlateInfo && SlateInfo->DestinationSlateViewport.IsValid();
+			}
+		}
+		return false;
+	}
+
+	TSharedPtr<FJsonValue> DescribePiePawn(const APawn* Pawn)
+	{
+		if (!IsValid(Pawn))
+		{
+			return MakeShared<FJsonValueNull>();
+		}
+		const auto Details = MakeShared<FJsonObject>();
+		Details->SetStringField(TEXT("path"), Pawn->GetPathName());
+		Details->SetStringField(TEXT("class"), Pawn->GetClass()->GetPathName());
+		return MakeShared<FJsonValueObject>(Details);
+	}
+}
+
+TSharedRef<FJsonObject> FMCPCommandHandler::HandlePossessPie(const TSharedPtr<FJsonObject>& Params)
+{
+	if (!GEditor || !GEditor->PlayWorld)
+	{
+		return MakeErrorResponse(TEXT("pie_not_running"));
+	}
+	if (GIntraFrameDebuggingGameThread)
+	{
+		return MakeErrorResponse(TEXT("blueprint_debug_paused"));
+	}
+	// The viewport toggle updates this flag. IsSimulatingInEditor() reads the original launch mode.
+	const bool bSimulating = GEditor->bIsSimulatingInEditor;
+	if (bSimulating)
+	{
+		if (!HasPossessViewport(*GEditor))
+		{
+			return MakeErrorResponse(TEXT("possess_requires_level_viewport"));
+		}
+		GEditor->RequestToggleBetweenPIEandSIE();
+	}
+	const auto Result = MakeShared<FJsonObject>();
+	Result->SetBoolField(TEXT("requested"), bSimulating);
+	Result->SetBoolField(TEXT("simulating"), bSimulating);
+	return MakeOkResponse(Result);
+}
+
 TSharedRef<FJsonObject> FMCPCommandHandler::HandlePieStatus(const TSharedPtr<FJsonObject>& Params)
 {
 	const bool bRunning = GEditor && GEditor->PlayWorld != nullptr;
+	const bool bSimulating = bRunning && GEditor->bIsSimulatingInEditor;
 
 	TSharedRef<FJsonObject> Result = MakeShared<FJsonObject>();
 	Result->SetBoolField(TEXT("running"), bRunning);
+	Result->SetBoolField(TEXT("simulating"), bSimulating);
+	Result->SetBoolField(TEXT("canPossess"), bSimulating && !GIntraFrameDebuggingGameThread && HasPossessViewport(*GEditor));
 
 	// Which worlds are up, not just whether any is.
 	//
@@ -5569,6 +5746,24 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandlePieStatus(const TSharedPtr<FJs
 			TSharedRef<FJsonObject> Entry = MakeShared<FJsonObject>();
 			Entry->SetStringField(TEXT("role"), Role);
 			Entry->SetStringField(TEXT("map"), World->GetMapName());
+			TArray<TSharedPtr<FJsonValue>> Controllers;
+			for (auto It = World->GetPlayerControllerIterator(); It; ++It)
+			{
+				const APlayerController* Controller = It->Get();
+				if (!IsValid(Controller))
+				{
+					continue;
+				}
+				const auto ControllerDetails = MakeShared<FJsonObject>();
+				ControllerDetails->SetStringField(TEXT("path"), Controller->GetPathName());
+				ControllerDetails->SetStringField(TEXT("class"), Controller->GetClass()->GetPathName());
+				ControllerDetails->SetStringField(TEXT("state"), Controller->GetStateName().ToString());
+				ControllerDetails->SetBoolField(TEXT("local"), Controller->IsLocalController());
+				ControllerDetails->SetField(TEXT("pawn"), DescribePiePawn(Controller->GetPawn()));
+				ControllerDetails->SetField(TEXT("spectatorPawn"), DescribePiePawn(Controller->GetSpectatorPawn()));
+				Controllers.Add(MakeShared<FJsonValueObject>(ControllerDetails));
+			}
+			Entry->SetArrayField(TEXT("controllers"), MoveTemp(Controllers));
 			Worlds.Add(MakeShared<FJsonValueObject>(Entry));
 		}
 		Result->SetArrayField(TEXT("worlds"), Worlds);
@@ -5621,8 +5816,10 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleRefreshBlueprint(const TShared
 	Params->TryGetBoolField(TEXT("compile"), bCompile);
 	if (bCompile)
 	{
+		FString GuidError;
+		if (!MCPWidgetGuids::Prepare(*Blueprint, GuidError)) return MakeErrorResponse(GuidError);
 		FCompilerResultsLog CompileResults;
-		FKismetEditorUtilities::CompileBlueprint(Blueprint, EBlueprintCompileOptions::None, &CompileResults);
+		FKismetEditorUtilities::CompileBlueprint(Blueprint, EBlueprintCompileOptions::SkipSave, &CompileResults);
 		TSharedRef<FJsonObject> CompileObj = MakeShared<FJsonObject>();
 		CompileObj->SetNumberField(TEXT("errorCount"), CompileResults.NumErrors);
 		CompileObj->SetNumberField(TEXT("warningCount"), CompileResults.NumWarnings);
@@ -9001,10 +9198,7 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleSetClassDefault(const TSharedP
 // ---------------------------------------------------------------------------------------------
 // UMG / Widget Blueprints
 //
-// A game the user can see is mostly UI, and until now none of it was reachable: the bridge could
-// author gameplay Blueprints but not a single health bar, menu, or HUD. These four commands cover
-// the whole loop - create a Widget Blueprint, build its widget tree, read that tree back, and set
-// properties on any widget in it.
+// Read and edit Widget Blueprint templates and their layout slots.
 //
 // Deliberately built on the pre-5.8 creation sequence rather than
 // FWidgetBlueprintOperationUtils::CreateWidgetBlueprint, which does exactly this but only exists
@@ -9164,6 +9358,7 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleCreateWidgetBlueprint(const TS
 	{
 		UWidget* Root = NewBlueprint->WidgetTree->ConstructWidget<UWidget>(RootClass);
 		NewBlueprint->WidgetTree->RootWidget = Root;
+		NewBlueprint->OnVariableAdded(Root->GetFName());
 	}
 
 	FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(NewBlueprint);
@@ -9216,6 +9411,10 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleAddWidget(const TSharedPtr<FJs
 	{
 		return MakeErrorResponse(ClassError);
 	}
+	if (Blueprint->GeneratedClass && WidgetClass->IsChildOf(Blueprint->GeneratedClass))
+	{
+		return MakeErrorResponse(TEXT("widget_class_cycle: the widget class would contain itself"));
+	}
 
 	UWidgetTree* Tree = Blueprint->WidgetTree;
 	if (Tree->FindWidget(FName(*WidgetName)))
@@ -9255,13 +9454,23 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleAddWidget(const TSharedPtr<FJs
 	else
 	{
 		Parent = Cast<UPanelWidget>(Tree->RootWidget);
-		if (!Parent)
+		if (Tree->RootWidget && !Parent)
 		{
 			return MakeErrorResponse(TEXT("root_is_not_a_panel: pass an explicit parent, or recreate this Widget Blueprint with a panel root"));
 		}
+		if (!Tree->RootWidget)
+		{
+			const auto* ParentClass = Cast<UWidgetBlueprintGeneratedClass>(Blueprint->ParentClass);
+			const auto* TreeOwner = ParentClass ? ParentClass->FindWidgetTreeOwningClass() : nullptr;
+			const UWidgetTree* InheritedTree = TreeOwner ? TreeOwner->GetWidgetTreeArchetype() : nullptr;
+			if (InheritedTree && InheritedTree->RootWidget)
+			{
+				return MakeErrorResponse(TEXT("inherited_root: this Widget Blueprint inherits its root widget"));
+			}
+		}
 	}
 
-	if (!Parent->CanAddMoreChildren())
+	if (Parent && !Parent->CanAddMoreChildren())
 	{
 		return MakeErrorResponse(FString::Printf(
 			TEXT("parent_full: %s already has its one allowed child (%s holds a single child). ")
@@ -9270,6 +9479,7 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleAddWidget(const TSharedPtr<FJs
 	}
 
 	const FScopedTransaction Transaction(NSLOCTEXT("K2Workbench", "MCPAddWidget", "MCP: Add Widget"));
+	if (!MCPWidgetGuids::Prepare(*Blueprint, LoadError)) return MakeErrorResponse(LoadError);
 	Blueprint->Modify();
 	Tree->Modify();
 
@@ -9278,23 +9488,42 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleAddWidget(const TSharedPtr<FJs
 	{
 		return MakeErrorResponse(FString::Printf(TEXT("widget_construction_failed: %s"), *WidgetClass->GetName()));
 	}
-	UPanelSlot* Slot = Parent->AddChild(NewWidget);
-	if (!Slot)
+	UPanelSlot* Slot = nullptr;
+	if (Parent)
 	{
+		Parent->SetFlags(RF_Transactional);
+		Parent->Modify();
+		Slot = Parent->AddChild(NewWidget);
+	}
+	else
+	{
+		Tree->RootWidget = NewWidget;
+	}
+	if (Parent && !Slot)
+	{
+		NewWidget->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors);
 		return MakeErrorResponse(FString::Printf(
 			TEXT("add_child_failed: %s would not accept a child of type %s"),
 			*Parent->GetName(), *WidgetClass->GetName()));
 	}
+	if (Cast<UUserWidget>(NewWidget) && Blueprint->HasCircularReferences().HasError())
+	{
+		Tree->RemoveWidget(NewWidget);
+		NewWidget->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors);
+		return MakeErrorResponse(TEXT("widget_class_cycle: adding this widget would create a circular Designer dependency"));
+	}
 
+	Blueprint->OnVariableAdded(NewWidget->GetFName());
 	FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
 
 	TSharedRef<FJsonObject> Result = MakeShared<FJsonObject>();
 	Result->SetStringField(TEXT("name"), NewWidget->GetName());
 	Result->SetStringField(TEXT("class"), WidgetClass->GetName());
-	Result->SetStringField(TEXT("parent"), Parent->GetName());
-	// The slot is where layout lives (position, size, alignment, padding), and its class differs
-	// per panel type, so the caller is told what it got rather than having to infer it.
-	Result->SetStringField(TEXT("slotClass"), Slot->GetClass()->GetName());
+	Result->SetStringField(TEXT("parent"), Parent ? Parent->GetName() : FString());
+	if (Slot)
+	{
+		Result->SetStringField(TEXT("slotClass"), Slot->GetClass()->GetName());
+	}
 	return MakeOkResponse(Result);
 }
 
@@ -9318,18 +9547,24 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleListWidgets(const TSharedPtr<F
 
 	// Walk the tree depth-first so the response reads in hierarchy order, with a depth on each
 	// entry, rather than making the caller rebuild the shape from parent pointers.
-	TFunction<void(UWidget*, const FString&, int32)> Visit =
-		[&Entries, &Visit](UWidget* Widget, const FString& ParentName, int32 Depth)
+	TSet<const UWidget*> Visited;
+	TFunction<void(UWidget*, const FString&, int32, FName)> Visit =
+		[Tree, &Entries, &Visit, &Visited](UWidget* Widget, const FString& ParentName, int32 Depth, FName NamedSlot)
 	{
-		if (!Widget)
+		if (!Widget || Widget->GetOuter() != Tree || Visited.Contains(Widget))
 		{
 			return;
 		}
+		Visited.Add(Widget);
 		TSharedRef<FJsonObject> Entry = MakeShared<FJsonObject>();
 		Entry->SetStringField(TEXT("name"), Widget->GetName());
 		Entry->SetStringField(TEXT("class"), Widget->GetClass()->GetName());
 		Entry->SetStringField(TEXT("parent"), ParentName);
 		Entry->SetNumberField(TEXT("depth"), Depth);
+		if (!NamedSlot.IsNone())
+		{
+			Entry->SetStringField(TEXT("slot"), NamedSlot.ToString());
+		}
 		if (Widget->Slot)
 		{
 			Entry->SetStringField(TEXT("slotClass"), Widget->Slot->GetClass()->GetName());
@@ -9338,16 +9573,31 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleListWidgets(const TSharedPtr<F
 		Entry->SetBoolField(TEXT("isPanel"), bIsPanel);
 		Entries.Add(MakeShared<FJsonValueObject>(Entry));
 
+		if (const auto* NamedSlotHost = Cast<INamedSlotInterface>(Widget))
+		{
+			TArray<FName> SlotNames;
+			NamedSlotHost->GetSlotNames(SlotNames);
+			for (FName SlotName : SlotNames)
+			{
+				Visit(NamedSlotHost->GetContentForSlot(SlotName), Widget->GetName(), Depth + 1, SlotName);
+			}
+		}
 		if (UPanelWidget* Panel = Cast<UPanelWidget>(Widget))
 		{
 			const int32 ChildCount = Panel->GetChildrenCount();
 			for (int32 i = 0; i < ChildCount; ++i)
 			{
-				Visit(Panel->GetChildAt(i), Widget->GetName(), Depth + 1);
+				Visit(Panel->GetChildAt(i), Widget->GetName(), Depth + 1, NAME_None);
 			}
 		}
 	};
-	Visit(Tree->RootWidget, FString(), 0);
+	Visit(Tree->RootWidget, FString(), 0, NAME_None);
+	TArray<FName> BoundSlots;
+	Tree->GetSlotNames(BoundSlots);
+	for (FName SlotName : BoundSlots)
+	{
+		Visit(Tree->GetContentForSlot(SlotName), FString(), 0, SlotName);
+	}
 
 	TSharedRef<FJsonObject> Result = MakeShared<FJsonObject>();
 	// The animations, which were in UWidgetBlueprint::Animations and read by nothing.

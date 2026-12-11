@@ -60,6 +60,8 @@ const READ_ONLY_COMMANDS = new Set([
   "list_variables",
   "list_components",
   "list_widgets",
+  "k2_widget_inspect",
+  "k2_widget_preview",
   "list_struct_fields",
   "list_enum_entries",
   "read_class_defaults",
@@ -73,6 +75,7 @@ const READ_ONLY_COMMANDS = new Set([
   "find_broken_names",
   "get_node_signature",
   "get_project_overview",
+  "index_project",
   "describe_class",
   // Specialised asset reads.
   "read_anim_blueprint",
@@ -83,6 +86,8 @@ const READ_ONLY_COMMANDS = new Set([
   "read_input_context",
   "list_input_mappings",
   "list_material_parameters",
+  "k2_material_inspect",
+  "k2_material_preview",
   // The world and the session, as they are.
   "list_actors",
   "get_game_settings",
@@ -120,6 +125,11 @@ const HUMAN_READABLE: Record<string, string> = {
   set_component_property: "changed a component setting",
   set_class_default: "changed a class default",
   add_widget: "added a UI element",
+  k2_widget_patch: "applied a Designer widget patch",
+  k2_material_patch: "edited a Material graph",
+  k2_material_instance: "edited Material Instance settings",
+  move_widget: "moved a Designer widget",
+  remove_widget: "removed a Designer widget and its children",
   set_widget_property: "changed a UI element's appearance or layout",
   add_struct_field: "added a field to a data structure",
   organize_graph: "tidied a graph's layout",
@@ -187,7 +197,15 @@ export function graphOf(command: string, params: Record<string, unknown> | undef
   return name;
 }
 
-export function isWrite(command: string): boolean {
+export function isWrite(command: string, params?: Record<string, unknown>): boolean {
+  if (command === "k2_material_instance" && (params?.action === undefined || params.action === "inspect")) {
+    return false;
+  }
+  const action = params?.action;
+  if ((command === "k2_blueprint_structure" || command === "k2_blueprint_timeline") && action === "inspect") return false;
+  if (command === "k2_blueprint_debug" && (action === "status" || action === "read-pin" || action === "values")) return false;
+  if (command === "k2_blueprint_refactor" && (action === "references" ||
+    ((action === "move-function" || action === "extract") && params?.preview !== false))) return false;
   return !READ_ONLY_COMMANDS.has(command);
 }
 
@@ -209,7 +227,7 @@ export class SessionJournal {
 
   /** Record one attempted command. Reads are ignored: they change nothing and would drown the log. */
   record(command: string, params: Record<string, unknown> | undefined, ok: boolean, error?: string): void {
-    if (!isWrite(command)) return;
+    if (!isWrite(command, params)) return;
     this.records.push({ seq: ++this.seq, command, target: targetOf(params), graph: graphOf(command, params), ok, error });
   }
 

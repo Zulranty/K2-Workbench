@@ -20,6 +20,7 @@ const compactPlayArgs = z.object({
   numPlayers: z.number().int().min(1).max(4).optional(),
   listenServer: z.boolean().optional(),
   viewport: z.boolean().optional(),
+  checkProjectCompileErrors: z.boolean().optional().describe("Run K2's project-wide Blueprint compile-error check before PIE. Off by default."),
   ignoreCompileErrors: z.boolean().optional(),
   ready: z.object(runtimeArgs).strict().optional().describe("Wait for these PIE requirements in the same call."),
 }).strict();
@@ -118,7 +119,8 @@ export function createCompactOperations({ bridge, jsonResult, errorResult, saved
     try {
       if (running && ready) {
         const status = await probeRuntime(bridge, { waitMs: 5_000, ...ready }, signal);
-        return { ...jsonResult({ ...status, startedDespiteBrokenBlueprints: value.startedDespiteBrokenBlueprints }),
+        return { ...jsonResult({ ...status, projectCompileCheckSkipped: value.projectCompileCheckSkipped,
+          startedDespiteBrokenBlueprints: value.startedDespiteBrokenBlueprints }),
           ...(!status.ready ? { isError: true } : {}) };
       }
       const deadline = performance.now() + 5_000;
@@ -126,7 +128,8 @@ export function createCompactOperations({ bridge, jsonResult, errorResult, saved
         signal.throwIfAborted();
         const status = await bridge.send<{ running: boolean }>("pie_status", {});
         if (status.running === running) {
-          return jsonResult({ running, startedDespiteBrokenBlueprints: value.startedDespiteBrokenBlueprints });
+          return jsonResult({ running, projectCompileCheckSkipped: value.projectCompileCheckSkipped,
+            startedDespiteBrokenBlueprints: value.startedDespiteBrokenBlueprints });
         }
         await new Promise((resolve) => setTimeout(resolve, 50));
       } while (performance.now() < deadline);
@@ -141,7 +144,7 @@ export function createCompactOperations({ bridge, jsonResult, errorResult, saved
     ["set", { tool: "k2_set_pin" }],
     ["patch", {
       tool: "k2_apply_blueprint_patch",
-      description: 'Edit Blueprint graphs or member metadata. Wire splice: ["insert",out,in,newIn,newOut]. Close a simple chain: ["delete",node,"reconnect"].',
+      description: 'Edit Blueprint graphs or member metadata. A clear exec splice is placed automatically. Explicit splice: ["insert",out,in,newIn,newOut]. Close a chain: ["delete",node,"reconnect"].',
       singleDocs: { locals: [
         ["local", "name", "type", "default?"],
         ["rename-local", "name", "newName"],
@@ -153,8 +156,10 @@ export function createCompactOperations({ bridge, jsonResult, errorResult, saved
       ], metadata: [
         ["function-meta", "category", "UI"],
         ["function-meta", "access", "public"],
+        ["function-meta", "description", "Describe the function"],
         ["variable-meta", "memberName", "category", "Internal"],
         ["variable-meta", "memberName", "access", "private"],
+        ["variable-meta", "memberName", "description", "Describe the variable"],
       ], types: "int, vector, type[], type<set>, map<key,value>, actor:, object:, class:, softobject:, softclass:, interface:, enum:, struct:. Use a name or full asset path after :." },
     }],
     ["bp", { tool: "unreal_create_blueprint", finish: ({ path, saved }) => jsonResult({ path, saved }) }],
@@ -174,6 +179,16 @@ export function createCompactOperations({ bridge, jsonResult, errorResult, saved
       description: "Graph summary. Rows are [id,type,title,details?]. Details include wiring and requested values or positions.",
       compactJson: true,
     }],
+    ["widget-tree", { tool: "unreal_list_widgets" }],
+    ["widget-inspect", { tool: "k2_widget_inspect" }],
+    ["widget-patch", { tool: "k2_widget_patch" }],
+    ["widget-preview", { tool: "k2_widget_preview" }],
+    ["material-inspect", { tool: "k2_material_inspect" }],
+    ["material-patch", { tool: "k2_material_patch" }],
+    ["material-instance", { tool: "k2_material_instance" }],
+    ["material-preview", { tool: "k2_material_preview" }],
+    ["move-widget", { tool: "unreal_move_widget" }],
+    ["remove-widget", { tool: "unreal_remove_widget" }],
     ["compile", { tool: "unreal_compile_blueprint", finish: () => undefined }],
     ["save", { tool: "unreal_save_blueprint", prepare: (args) => ({ args: { verify: true, ...args } }) }],
     ["rmfn", {
@@ -231,6 +246,8 @@ export function createCompactOperations({ bridge, jsonResult, errorResult, saved
     }],
     ["stop", { tool: "unreal_stop_pie", finish: (value, input, signal) => waitForPIE(false, value, input, signal) }],
     ["pie", { tool: "unreal_pie_status" }],
+    ["possess", { tool: "unreal_possess_pie" }],
+    ["index", { tool: "unreal_index_project" }],
     ["runtime", { tool: "k2_runtime_probe" }],
     ["profile", { tool: "k2_profile", schema: () => profileRequest }],
     ["input", { tool: "k2_virtual_input" }],
@@ -241,6 +258,10 @@ export function createCompactOperations({ bridge, jsonResult, errorResult, saved
     ["png", { tool: "k2_texture_png" }],
     ["snapshot", { tool: "k2_blueprint_snapshot" }],
     ["layout", { tool: "k2_layout_selection" }],
+    ["bp-structure", { tool: "k2_blueprint_structure" }],
+    ["timeline", { tool: "k2_blueprint_timeline" }],
+    ["bp-debug", { tool: "k2_blueprint_debug" }],
+    ["refactor", { tool: "k2_blueprint_refactor" }],
     ["paste", { tool: "k2_paste_clipboard" }],
     ["author", { tool: "k2_author_plan" }],
     ["backup", { tool: "k2_asset_backup" }],

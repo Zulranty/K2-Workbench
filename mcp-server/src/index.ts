@@ -175,13 +175,13 @@ async function responseDirectory(): Promise<string> {
 const bridge = {
   async send<T = unknown>(cmd: string, params?: Record<string, unknown>): Promise<T> {
     try {
-      const result = cmd.startsWith("k2_") || (projectContext.hasBinding && isWrite(cmd))
+      const result = cmd.startsWith("k2_") || (projectContext.hasBinding && isWrite(cmd, params))
         ? await projectContext.send(projectPing, (expectedProjectFile) => rawBridge.send<T>(cmd, { ...params, expectedProjectFile }))
         : await rawBridge.send<T>(cmd, params);
       if (!(result && typeof result === "object" &&
         (("changed" in result && result.changed === false) || ("replay" in result && result.replay === true)))) {
         journal.record(cmd, params, true);
-        if (isWrite(cmd)) repeatGuard.bump();
+        if (isWrite(cmd, params)) repeatGuard.bump();
       }
       return result;
     } catch (err) {
@@ -198,6 +198,7 @@ const COMPACT_EDITOR_TOOLS = new Set([
   "k2_profile",
   "k2_runtime_probe", "k2_automation", "k2_functional_tests", "k2_frame", "k2_texture_png",
   "k2_blueprint_snapshot", "k2_layout_selection", "k2_paste_clipboard",
+  "k2_blueprint_structure", "k2_blueprint_timeline", "k2_blueprint_debug", "k2_blueprint_refactor",
   "k2_asset_backup", "k2_asset_diff", "k2_author_plan",
   "k2_virtual_input",
 ]);
@@ -446,7 +447,7 @@ const isToolEnabled = (name: string): boolean | undefined => {
 const server = new McpServer(
   {
     name: "k2-workbench",
-    version: "0.1.1",
+    version: "0.1.2",
   },
   {
     // Off is a supported answer: on the minimal profile the whole point is that context is
@@ -582,6 +583,8 @@ const TOOL_GROUPS: Record<string, string[]> = {
     "unreal_start_pie",
     "unreal_stop_pie",
     "unreal_pie_status",
+    "unreal_possess_pie",
+    "unreal_index_project",
     "unreal_watch_runtime",
     "unreal_verify_runtime",
     "unreal_press_input",
@@ -615,7 +618,8 @@ const TOOL_GROUPS: Record<string, string[]> = {
     "unreal_tidy_layout",
     "unreal_set_variable_replication",
   ],
-  ui: ["unreal_scaffold_widget", "unreal_create_widget_blueprint", "unreal_add_widget", "unreal_list_widgets", "unreal_set_widget_property"],
+  ui: ["unreal_scaffold_widget", "unreal_create_widget_blueprint", "unreal_add_widget", "unreal_list_widgets",
+    "unreal_move_widget", "unreal_remove_widget", "unreal_set_widget_property", "k2_widget_inspect", "k2_widget_patch", "k2_widget_preview"],
   materials: [
     "unreal_create_material",
     "unreal_build_material_graph",
@@ -623,6 +627,7 @@ const TOOL_GROUPS: Record<string, string[]> = {
     "unreal_create_material_instance",
     "unreal_set_material_parameter",
     "unreal_list_material_parameters",
+    "k2_material_inspect", "k2_material_patch", "k2_material_instance", "k2_material_preview",
   ],
   data: [
     "unreal_remove_struct_field",
@@ -2999,8 +3004,11 @@ register(
         // Ask the bridge how big the graph is now. This is a local socket call, so it costs the
         // caller nothing in tokens - only what this tool returns is paid for.
         const nativeLayout = result.functionLayoutMoved;
+        const positioned = new Set(result.positionedRefs ?? []);
+        const unplacedIds = Object.entries(result.nodes ?? {}).filter(([ref]) => !positioned.has(ref)).map(([, node]) => node.id);
+        const nativePlaced = positioned.size ? (result.nodesPlacedNearTheirConnections ?? 0) : 0;
         let totalNodes = 0;
-        if (nativeLayout === undefined) {
+        if (nativeLayout === undefined && !positioned.size) {
           try {
             const summary = await bridge.send<{ nodes?: unknown[] }>("read_blueprint_graph_summary", {
               path,
@@ -3012,7 +3020,7 @@ register(
           }
         }
         const priorNodes = Math.max(0, totalNodes - Object.keys(result.nodes ?? {}).length);
-        if (priorNodes > 6) {
+        if (priorNodes > 6 || (positioned.size && unplacedIds.length)) {
           // Skipping the whole-graph layout is right; leaving the new nodes at the origin was not.
           //
           // Measured: three nodes built with NO coordinates all arrived at (0,0) - stacked on each
@@ -3023,8 +3031,7 @@ register(
           // The batch is placed beside whatever it attaches to, or in clear canvas when it attaches
           // to nothing. Existing nodes are never touched, which is the whole reason the full layout
           // is skipped in the first place.
-          const newIds = Object.values(result.nodes ?? {}).map((n) => n.id);
-          let repositioned = 0;
+          let repositioned = nativePlaced;
           let boxed: string | undefined;
           try {
             const withPos = await bridge.send<{ nodes?: unknown[] }>("read_blueprint_graph_summary", {
@@ -3032,7 +3039,7 @@ register(
               graphName,
             });
             const compact = capGraphSummary(withPos as never, { maxNodes: 5000, positions: true });
-            const placements = placeNewNodes((compact.nodes ?? []) as never, newIds);
+            const placements = placeNewNodes((compact.nodes ?? []) as never, unplacedIds);
             for (const p of placements) {
               await bridge.send("organize_graph", {
                 path,
@@ -3052,7 +3059,7 @@ register(
             // whatever already owns that chain.
             // Outer box first, then the inner ones, so the nesting draws in the order the editor
             // expects and an inner box is not hidden behind its parent.
-            const boxes = boxesForBatch((compact.nodes ?? []) as never, newIds, placements);
+            const boxes = boxesForBatch((compact.nodes ?? []) as never, unplacedIds, placements);
             const box = boxes[0];
             for (const b of boxes) {
               await bridge.send("organize_graph", {
@@ -3081,17 +3088,18 @@ register(
             layout: {
               nodesMoved: repositioned,
               skipped: true,
-              why:
-                `This graph already had ${priorNodes} nodes, so it was NOT rearranged - only the ${repositioned} ` +
-                `node(s) just added were placed, beside what they connect to. Check with unreal_review_layout.`,
+              why: positioned.size
+                ? "The editor's local placement and explicit coordinates were preserved."
+                : `This graph already had ${priorNodes} nodes, so it was NOT rearranged - only the ${repositioned} ` +
+                  `node(s) just added were placed, beside what they connect to. Check with unreal_review_layout.`,
               ...(boxed ? { commentBox: `Grouped as "${boxed}" - rename it if that is not what this system is.` } : {}),
             },
             mode: MODE.mode,
           });
         }
-        const layout = nativeLayout === undefined
+        const layout = nativeLayout === undefined && !positioned.size
           ? await autoLayoutGraph(bridge, path, graphName, { addCommentBoxes: MODE.commentBoxes })
-          : { nodesMoved: nativeLayout };
+          : { nodesMoved: nativeLayout ?? nativePlaced };
 
         if (MODE.attachReview === "none") {
           return jsonResult({ ...buildPart, layout: { nodesMoved: layout.nodesMoved }, mode: MODE.mode });
@@ -4198,29 +4206,22 @@ register(
   {
     title: "Start Play In Editor",
     description:
-      "Starts a PIE session so runtime behavior can actually be verified instead of assumed, including multiplayer: " +
-      "pass numPlayers greater than 1 (and listenServer) to launch multiple clients and exercise replication. PIE " +
-      "starts on the next editor tick, so poll unreal_pie_status rather than assuming it is already running, and " +
-      "call unreal_stop_pie when finished. Compiling a Blueprint proves it is valid; running it is the only thing " +
-      "that proves it works.",
+      "Request PIE on the next editor tick. The default uses normal Unreal startup without building the K2 " +
+      "project index. Poll unreal_pie_status for readiness. Use two players and listenServer to test replication.",
     inputSchema: {
-      numPlayers: z.number().optional().describe("Number of PIE clients. Defaults to 1. Use 2 or more to test replication."),
+      numPlayers: z.number().optional().describe("Number of PIE players. Defaults to 2 on this named tool and 1 on play."),
+      checkProjectCompileErrors: z.boolean().optional().describe("Build or reuse the project index and check unloaded Blueprints for compile errors before PIE."),
       ignoreCompileErrors: z
         .boolean()
         .optional()
-        .describe(
-          "Start even though some Blueprints fail to compile. Without it this refuses and names them, because " +
-            "the editor stops on a modal nothing here can dismiss - so PIE would silently never start. Pass true " +
-            "when the broken ones are unrelated to what you are testing; the reply then names them, since " +
-            "anything they own will not work in that session."
-        ),
-      listenServer: z.boolean().optional().describe("Run the first client as a listen server, the usual multiplayer setup. Defaults to false."),
+        .describe("With the K2 compile check, proceed past known Blueprint errors and report them. True implies the check unless it is explicitly disabled."),
+      listenServer: z.boolean().optional().describe("Use the first player as listen server in multiplayer. Defaults to true on this named tool."),
       viewport: z.boolean().optional().describe("Play in the active level viewport."),
     },
   },
-  async ({ numPlayers, listenServer, ignoreCompileErrors, viewport }) => {
+  async ({ numPlayers, listenServer, checkProjectCompileErrors, ignoreCompileErrors, viewport }) => {
     try {
-      const result = await bridge.send("start_pie", { numPlayers, listenServer, ignoreCompileErrors, viewport });
+      const result = await bridge.send("start_pie", { numPlayers, listenServer, checkProjectCompileErrors, ignoreCompileErrors, viewport });
       // Remember, so compile/save can refuse before they crash the editor. See pieGuard.ts.
       pieBelievedRunning = true;
       return jsonResult(result);
@@ -4256,10 +4257,7 @@ register(
   {
     title: "Check whether PIE is running",
     description:
-      "Reports whether a PIE session is active, and which worlds are up - Authority, Client0, Standalone. " +
-      "start_pie defaults to two players on a listen server, and that pairing is the only way to see a value the " +
-      "server has and a client never receives. Poll this after unreal_start_pie, which takes effect on the next " +
-      "editor tick, before concluding anything about runtime behaviour.",
+      "Reports PIE and simulation state, and each world's player controllers, their classes and their possessed or spectator pawns.",
     inputSchema: {},
   },
   async () => {
@@ -4271,6 +4269,28 @@ register(
     }
   }
 );
+
+register("unreal_possess_pie", {
+  description: "Return from Simulate In Editor or an ejected viewport to player control. Poll pie for completion. An active playing viewport is left as-is.",
+  inputSchema: {},
+}, async () => {
+  try {
+    return jsonResult(await bridge.send("possess_pie", {}));
+  } catch (error) {
+    return errorResult(error);
+  }
+});
+
+register("unreal_index_project", {
+  description: "Build or load K2's project-wide Blueprint index for asset search and health checks.",
+  inputSchema: { rebuild: z.boolean().optional().describe("Rescan the project instead of reusing the index.") },
+}, async args => {
+  try {
+    return jsonResult(await bridge.send("index_project", args));
+  } catch (error) {
+    return errorResult(error);
+  }
+});
 
 register(
   "unreal_watch_runtime",
@@ -5249,6 +5269,118 @@ register(
     }
   }
 );
+
+register(
+  "unreal_move_widget",
+  {
+    title: "Move a Designer widget",
+    description: "Move a widget and its subtree to a panel or named slot, reorder it, or set a Canvas position. Compatible slot settings carry over. The edit is undoable and stays unsaved.",
+    inputSchema: {
+      path: z.string().min(1).describe("Widget Blueprint path."),
+      widget: z.string().min(1).describe("Widget name from unreal_list_widgets."),
+      parent: z.string().min(1).optional().describe("Destination panel or named slot host. Omit for the current panel or an inherited named slot."),
+      slot: z.string().min(1).optional().describe("Destination named slot. Omit to use panel children."),
+      index: z.number().int().min(0).max(2147483647).optional().describe("Zero-based position in the final panel child order. Defaults to append on reparent."),
+      position: z.object({ x: z.number(), y: z.number() }).strict().optional().describe("Canvas slot position relative to its anchors."),
+    },
+  },
+  async (args) => {
+    try {
+      return jsonResult(await bridge.send("move_widget", args));
+    } catch (error) {
+      return errorResult(error);
+    }
+  }
+);
+
+register(
+  "unreal_remove_widget",
+  {
+    title: "Remove a Designer widget",
+    description: "Delete a widget and its descendants. Use force to remove graph references too. The edit is undoable and stays unsaved.",
+    annotations: { destructiveHint: true },
+    inputSchema: {
+      path: z.string().min(1).describe("Widget Blueprint path."),
+      widget: z.string().min(1).describe("Widget name from unreal_list_widgets."),
+      force: z.boolean().optional().describe("Allow deletion if the widget or its descendants have graph references."),
+    },
+  },
+  async (args) => {
+    try {
+      return jsonResult(await bridge.send("remove_widget", args));
+    } catch (error) {
+      return errorResult(error);
+    }
+  }
+);
+
+const designerName = z.string().min(1);
+const designerIndex = z.number().int().min(0).max(2147483647);
+const designerSize = z.object({
+  width: z.number().int().min(32).max(4096),
+  height: z.number().int().min(32).max(4096),
+}).strict();
+const designerSizes = z.array(designerSize).min(1).max(4);
+const designerSteps = z.discriminatedUnion("op", [
+  z.object({ op: z.literal("add"), name: designerName, widgetClass: designerName, parent: designerName.optional() }).strict(),
+  z.object({ op: z.literal("rename"), widget: designerName, name: designerName }).strict(),
+  z.object({ op: z.literal("duplicate"), widget: designerName, name: designerName, parent: designerName.optional() }).strict(),
+  z.object({ op: z.literal("wrap"), widget: designerName, name: designerName, widgetClass: designerName }).strict(),
+  z.object({
+    op: z.literal("move"), widget: designerName, parent: designerName.optional(), slot: designerName.optional(),
+    index: designerIndex.optional(), position: z.object({ x: z.number(), y: z.number() }).strict().optional(),
+  }).strict(),
+  z.object({ op: z.literal("remove"), widget: designerName, force: z.boolean().optional() }).strict(),
+  z.object({ op: z.literal("set"), widget: designerName, property: designerName, value: engineValue, onSlot: z.boolean().optional() }).strict(),
+]);
+
+register("k2_widget_inspect", {
+  description: "Read a Designer widget, its layout slot, variable flag and available named slots.",
+  inputSchema: {
+    path: designerName.describe("Widget Blueprint path."),
+    widget: designerName.describe("Widget name from widget-tree."),
+    fields: z.array(designerName).min(1).max(64).optional().describe("Widget or slot property names to return."),
+  },
+  annotations: { readOnlyHint: true },
+}, async args => {
+  try {
+    return jsonResult(await bridge.send("k2_widget_inspect", args));
+  } catch (error) {
+    return errorResult(error);
+  }
+});
+
+register("k2_widget_patch", {
+  description: "Apply Designer steps in one transaction. Preview returns a diff and undoes the steps. Save compiles and verifies the package.",
+  inputSchema: {
+    path: designerName.describe("Widget Blueprint path."),
+    steps: z.array(designerSteps).min(1).max(64),
+    mode: z.enum(["preview", "apply", "save"]).optional().describe("Defaults to preview. Apply leaves the edit unsaved."),
+    capture: designerSizes.optional().describe("Optional before/after Designer PNG sizes."),
+  },
+  annotations: { destructiveHint: true },
+}, async args => {
+  try {
+    return jsonResult(await bridge.send("k2_widget_patch", args));
+  } catch (error) {
+    return errorResult(error);
+  }
+});
+
+register("k2_widget_preview", {
+  description: "Render the current Widget Blueprint Designer to PNG without entering PIE.",
+  inputSchema: {
+    path: designerName.describe("Widget Blueprint path."),
+    sizes: designerSizes.optional().describe("Preview pixel sizes. Default is 1280 by 720."),
+  },
+  annotations: { readOnlyHint: true },
+}, async args => {
+  try {
+    return jsonResult(await bridge.send("k2_widget_preview", args));
+  } catch (error) {
+    return errorResult(error);
+  }
+});
 
 register(
   "unreal_list_widgets",
@@ -7408,7 +7540,7 @@ register("k2_texture_png", {
 });
 
 register("k2_blueprint_snapshot", {
-  description: "Blueprint graph inventory, link checks, local .t3d export or transfer plan with boundary links.",
+  description: "Blueprint inventory, link checks, geometry for AI layout, local .t3d export or transfer plan with boundary links.",
   inputSchema: snapshotArgs,
 }, async (args) => {
   try {
@@ -7418,7 +7550,7 @@ register("k2_blueprint_snapshot", {
 });
 
 register("k2_layout_selection", {
-  description: "Arrange selected Blueprint nodes by full GUID. Applies as one undoable edit.",
+  description: "Arrange selected Blueprint nodes by GUID, or preview and apply an AI layout plan from a geometry snapshot. Applies as one undoable edit.",
   inputSchema: layoutSelectionArgs,
 }, async (args) => {
   try { return jsonResult(await arrangeSelection(bridge, args)); }
@@ -8619,6 +8751,185 @@ register(
     }
   }
 );
+
+const materialName = z.string().min(1);
+
+const blueprintName = z.string().min(1);
+const blueprintAction = {
+  path: blueprintName,
+  preview: z.boolean().optional(),
+};
+
+register("k2_blueprint_structure", {
+  description: "Inspect or preview Blueprint parent, interfaces, component attachments and inherited overrides. Apply with preview:false.",
+  inputSchema: {
+    ...blueprintAction,
+    action: z.enum(["inspect", "reparent", "add-interface", "implement-interface", "remove-interface",
+      "move-component", "set-component-root", "override-component", "reset-component"]),
+    parentClass: blueprintName.optional(),
+    interface: blueprintName.optional(),
+    member: blueprintName.optional(),
+    allowLoss: z.boolean().optional(),
+    preserveFunctions: z.boolean().optional(),
+    component: blueprintName.optional(),
+    parent: blueprintName.optional(),
+    socket: z.string().optional(),
+    keepWorld: z.boolean().optional(),
+    properties: z.record(z.string(), engineValue).optional(),
+  },
+}, async args => jsonResult(await bridge.send("k2_blueprint_structure", args)));
+
+register("k2_blueprint_timeline", {
+  description: "Inspect, create, edit or remove a Blueprint Timeline. Edits preview by default.",
+  inputSchema: {
+    ...blueprintAction,
+    action: z.enum(["inspect", "create", "edit", "remove"]),
+    timeline: blueprintName,
+    graph: blueprintName.optional(),
+    track: blueprintName.optional(),
+    disconnect: z.boolean().optional(),
+    x: z.number().int().optional(),
+    y: z.number().int().optional(),
+    steps: z.array(z.object({
+      op: z.enum(["settings", "add-track", "remove-track", "set-key", "remove-key"]),
+      track: blueprintName.optional(),
+      kind: z.enum(["float", "vector", "linearColor", "event"]).optional(),
+      curve: blueprintName.optional(),
+      disconnect: z.boolean().optional(),
+      channel: z.number().int().min(0).max(3).optional(),
+      time: z.number().finite().optional(),
+      value: z.number().finite().optional(),
+      interpolation: z.enum(["constant", "linear", "cubic"]).optional(),
+      lengthSeconds: z.number().min(0).optional(),
+      lengthMode: z.enum(["fixed", "lastKeyFrame"]).optional(),
+      loop: z.boolean().optional(),
+      autoPlay: z.boolean().optional(),
+      replicated: z.boolean().optional(),
+      ignoreTimeDilation: z.boolean().optional(),
+    }).strict()).max(100).optional(),
+  },
+}, async args => jsonResult(await bridge.send("k2_blueprint_timeline", args)));
+
+register("k2_blueprint_debug", {
+  description: "Set breakpoints and watches, step execution, or inspect a paused Blueprint frame's variables and output pins.",
+  inputSchema: {
+    action: z.enum(["status", "instance", "breakpoint", "disable-breakpoint", "remove-breakpoint",
+      "watch", "unwatch", "read-pin", "values", "continue", "step-into", "step-over", "step-out"]),
+    path: blueprintName.optional(),
+    graph: blueprintName.optional(),
+    node: blueprintName.optional(),
+    pin: blueprintName.optional(),
+    instance: blueprintName.optional(),
+    frame: z.number().int().min(0).optional().describe("For values, select a Blueprint stack frame. 0 is the innermost frame."),
+    scope: z.enum(["all", "variables", "outputs"]).optional().describe("For values, choose which entries to return."),
+    match: blueprintName.optional().describe("For values, filter variable or pin names by substring."),
+    offset: z.number().int().min(0).max(2147483647).optional().describe("For values, continue from nextOffset."),
+    limit: z.number().int().min(1).max(128).optional().describe("Maximum values per page. Defaults to 64."),
+  },
+}, async args => jsonResult(await bridge.send("k2_blueprint_debug", args)));
+
+register("k2_blueprint_refactor", {
+  description: "Find callers, move a function with a preview receipt, or extract nodes into a function, macro or collapsed graph.",
+  inputSchema: {
+    ...blueprintAction,
+    action: z.enum(["references", "move-function", "extract"]),
+    functionName: blueprintName.optional(),
+    targetPath: blueprintName.optional(),
+    newName: blueprintName.optional(),
+    receiver: blueprintName.optional(),
+    receipt: blueprintName.optional(),
+    save: z.boolean().optional(),
+    kind: z.enum(["function", "macro", "collapsed"]).optional(),
+    graph: blueprintName.optional(),
+    nodes: z.array(blueprintName).min(1).max(200).optional(),
+  },
+}, async args => jsonResult(await bridge.send("k2_blueprint_refactor", args)));
+const materialCoordinates = { x: z.number().optional(), y: z.number().optional() };
+const materialInput = z.union([materialName, z.number().int().min(0)]);
+const materialProperties = z.record(z.string(), engineValue);
+const materialSteps = z.discriminatedUnion("op", [
+  z.object({ op: z.literal("add"), ref: materialName, type: materialName, ...materialCoordinates, properties: materialProperties.optional(), function: materialName.optional() }).strict(),
+  z.object({ op: z.literal("set"), node: materialName.optional(), properties: materialProperties.optional(), function: materialName.optional() }).strict(),
+  z.object({ op: z.literal("move"), node: materialName, ...materialCoordinates }).strict(),
+  z.object({ op: z.literal("delete"), node: materialName }).strict(),
+  z.object({ op: z.literal("connect"), from: materialName, output: z.number().int().min(0).optional(), to: materialName.optional(), input: materialInput }).strict(),
+  z.object({ op: z.literal("disconnect"), to: materialName.optional(), input: materialInput }).strict(),
+  z.object({
+    op: z.literal("layer"), node: materialName, action: z.enum(["append", "set", "move", "remove"]),
+    index: z.number().int().min(0).optional(), toIndex: z.number().int().min(1).optional(),
+    layer: materialName.nullable().optional(), blend: materialName.nullable().optional(),
+    name: z.string().optional(), visible: z.boolean().optional(),
+  }).strict(),
+]);
+const materialImage = {
+  shape: z.enum(["plane", "sphere"]).optional(),
+  width: z.number().int().min(32).max(2048).optional(),
+  height: z.number().int().min(32).max(2048).optional(),
+  time: z.number().min(0).optional(),
+};
+
+register("k2_material_inspect", {
+  description: "Read a Material, Function, Layer or Blend graph with expression IDs, ports and settings.",
+  inputSchema: { path: materialName, nodeId: materialName.optional(), properties: z.boolean().optional() },
+  annotations: { readOnlyHint: true },
+}, async ({ nodeId, ...args }) => {
+  try {
+    return jsonResult(await bridge.send("k2_material_inspect", { ...args, node: nodeId }));
+  } catch (error) {
+    return errorResult(error);
+  }
+});
+
+register("k2_material_patch", {
+  description: "Patch a Material, Function, Layer or Blend graph. Preview is default. Save verifies the written graph.",
+  inputSchema: {
+    path: materialName,
+    steps: z.array(materialSteps).min(1).max(64),
+    mode: z.enum(["preview", "apply", "save"]).optional(),
+    capture: z.object(materialImage).strict().optional().describe("Request before and after PNGs."),
+  },
+  annotations: { destructiveHint: true },
+}, async args => {
+  try {
+    return jsonResult(await bridge.send("k2_material_patch", args));
+  } catch (error) {
+    return errorResult(error);
+  }
+});
+
+register("k2_material_instance", {
+  description: "Read effective and inherited Instance parameters, edit or reset a value, or change the parent.",
+  inputSchema: {
+    path: materialName,
+    action: z.enum(["inspect", "set", "reset", "parent"]).optional(),
+    name: materialName.optional(),
+    kind: z.enum(["scalar", "color", "texture", "switch"]).optional(),
+    association: z.enum(["global", "layer", "blend"]).optional(),
+    index: z.number().int().min(0).optional(),
+    parent: materialName.optional(),
+    value: z.union([z.number(), z.boolean(), materialName, z.object({
+      r: z.number(), g: z.number(), b: z.number(), a: z.number().optional(),
+    }).strict()]).optional(),
+  },
+}, async args => {
+  try {
+    return jsonResult(await bridge.send("k2_material_instance", args));
+  } catch (error) {
+    return errorResult(error);
+  }
+});
+
+register("k2_material_preview", {
+  description: "Render a Material or Instance as PNG with a fixed scene and shader time.",
+  inputSchema: { path: materialName, ...materialImage },
+  annotations: { readOnlyHint: true },
+}, async args => {
+  try {
+    return jsonResult(await bridge.send("k2_material_preview", args));
+  } catch (error) {
+    return errorResult(error);
+  }
+});
 
 register(
   "unreal_create_material_instance",

@@ -11,7 +11,7 @@ const indexSource = readFileSync(join(here, "..", "src", "index.ts"), "utf8");
 
 /** Every tool the server actually registers. */
 const registered = new Set(
-  [...indexSource.matchAll(/(?:server\.registerTool|register)\(\s*"(unreal_[a-z0-9_]+)"/g)].map((m) => m[1])
+  [...indexSource.matchAll(/(?:server\.registerTool|register)\(\s*"((?:unreal|k2)_[a-z0-9_]+)"/g)].map((m) => m[1])
 );
 
 test("every tool named by a preset actually exists", () => {

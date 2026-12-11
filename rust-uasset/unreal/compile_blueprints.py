@@ -93,21 +93,19 @@ def diagnostic_lines(log_text, file):
             for kind, message in [match.groups()]]
 
 
-def load_blueprint(path, request, project, reload=True):
+def load_blueprint(path, request, project, require_saved=True):
     file = asset_file(path, request["mounts"], project)
-    if request["mode"] == "live" and reload:
+    if request["mode"] == "live" and require_saved:
         loaded = unreal.find_object(None, path)
         if loaded is not None:
             package = loaded.get_outer()
             helpers = unreal.EditorLoadingAndSavingUtils
             if package in helpers.get_dirty_content_packages():
                 raise RuntimeError("Package has unsaved editor changes. Save them before compiling its disk version.")
-            del loaded
-            reloaded, error = helpers.reload_packages(
-                [package], interaction_mode=unreal.ReloadPackagesInteractionMode.ASSUME_POSITIVE
+            raise RuntimeError(
+                "package_reopen_required: the Python bridge cannot verify a loaded Blueprint against its saved file. "
+                "Use the current native K2 Workbench bridge or reopen the project."
             )
-            if not reloaded or str(error):
-                raise RuntimeError("Could not reload the saved package. " + str(error))
 
     if request["mode"] == "headless":
         # The commandlet can reach Python before the project's background registry scan.
@@ -167,7 +165,7 @@ def compile_request(request, project):
     if request.get("actions") is not None:
         if version < 2:
             raise RuntimeError("Node discovery requires the current K2 Workbench plugin.")
-        blueprint, _ = load_blueprint(request["paths"][0], request, project, reload=False)
+        blueprint, _ = load_blueprint(request["paths"][0], request, project, require_saved=False)
         action = request["actions"]
         return json.loads(plugin.describe_node_actions(
             blueprint, action["graph"], action["query"], action["pin"], action["limit"]

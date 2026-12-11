@@ -16,6 +16,8 @@
 #include "HAL/PlatformProcess.h"
 #include "HAL/FileManager.h"
 #include "MCPCommandHandler.h"
+#include "MCPResponse.h"
+#include "Framework/Application/SlateApplication.h"
 
 #include "Sockets.h"
 #include "SocketSubsystem.h"
@@ -296,6 +298,17 @@ bool FMCPTcpServer::Start(int32 Port)
 	}
 
 	TickHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateRaw(this, &FMCPTcpServer::Tick));
+	if (FSlateApplication::IsInitialized())
+	{
+		DebugTickHandle = FSlateApplication::Get().OnPostTick().AddLambda([this](float DeltaTime)
+		{
+			// Blueprint breakpoints run Slate's nested loop while the core ticker is stopped.
+			if (FSlateApplication::Get().InKismetDebuggingMode())
+			{
+				Tick(DeltaTime);
+			}
+		});
+	}
 
 	// The token exists whether or not it is enforced, and the client sends it whenever it can read
 	// one. That ordering is deliberate: enforcement can be switched on later without touching the
@@ -348,6 +361,14 @@ void FMCPTcpServer::Stop()
 		FTSTicker::GetCoreTicker().RemoveTicker(TickHandle);
 		TickHandle.Reset();
 	}
+	if (DebugTickHandle.IsValid())
+	{
+		if (FSlateApplication::IsInitialized())
+		{
+			FSlateApplication::Get().OnPostTick().Remove(DebugTickHandle);
+		}
+		DebugTickHandle.Reset();
+	}
 
 	// Order matters, and it used to be wrong. Clients.Empty() ran first, while the listener thread
 	// was still alive and still able to accept - so a connection arriving during shutdown could be
@@ -393,6 +414,8 @@ bool FMCPTcpServer::HandleConnectionAccepted(FSocket* NewSocket, const FIPv4Endp
 
 bool FMCPTcpServer::Tick(float DeltaTime)
 {
+	if (bServingRequests) return true;
+	TGuardValue<bool> Serve(bServingRequests, true);
 	// Adopt anything the listener thread accepted since the last tick.
 	//
 	// HandleConnectionAccepted runs on FTcpListener's own thread, and it used to Add straight into
@@ -642,7 +665,18 @@ bool FMCPTcpServer::ProcessClientSocket(FMCPClientConnection& Client)
 			}
 			else
 			{
-				Response = FMCPCommandHandler::Dispatch(RequestObj.ToSharedRef());
+				FString Command;
+				RequestObj->TryGetStringField(TEXT("cmd"), Command);
+				if (FSlateApplication::IsInitialized() && FSlateApplication::Get().InKismetDebuggingMode()
+					&& Command != TEXT("k2_blueprint_debug") && Command != TEXT("ping"))
+				{
+					Response = MCPResponse::Error(TEXT("blueprint_debug_paused: resume execution before editing the project"));
+					if (const auto Id = RequestObj->TryGetField(TEXT("id"))) Response->SetField(TEXT("id"), Id);
+				}
+				else
+				{
+					Response = FMCPCommandHandler::Dispatch(RequestObj.ToSharedRef());
+				}
 			}
 		}
 		else

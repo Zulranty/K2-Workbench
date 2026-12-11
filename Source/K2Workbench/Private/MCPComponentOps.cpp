@@ -12,14 +12,20 @@
 
 #include "MCPResponse.h"
 
+#include "BlueprintEditor.h"
+#include "Editor.h"
 #include "EdGraph/EdGraph.h"
 #include "EdGraph/EdGraphNode.h"
 #include "Engine/Blueprint.h"
 #include "Engine/SCS_Node.h"
 #include "Engine/SimpleConstructionScript.h"
+#include "GraphEditor.h"
+#include "IDetailsView.h"
 #include "K2Node_CallFunction.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "ScopedTransaction.h"
+#include "Subsystems/AssetEditorSubsystem.h"
+#include "Widgets/Docking/SDockTab.h"
 
 namespace
 {
@@ -83,6 +89,82 @@ namespace
 			}
 		}
 		return Total;
+	}
+
+	bool ReleaseFunctionGraphViews(UBlueprint& Blueprint, UEdGraph& Function)
+	{
+		auto* Subsystem = GEditor ? GEditor->GetEditorSubsystem<UAssetEditorSubsystem>() : nullptr;
+		if (!Subsystem)
+		{
+			return true;
+		}
+		const auto Editors = Subsystem->FindEditorsForAsset(&Blueprint);
+		if (Editors.IsEmpty())
+		{
+			return true;
+		}
+		for (const IAssetEditorInstance* Instance : Editors)
+		{
+			// These native toolkits derive from FBlueprintEditor. Other editors may own
+			// graph views but expose no way for K2 to release them.
+			const FName Name = Instance->GetEditorName();
+			if (Name != TEXT("BlueprintEditor") && Name != TEXT("WidgetBlueprintEditor")
+				&& Name != TEXT("AnimationBlueprintEditor"))
+			{
+				return false;
+			}
+		}
+
+		TArray<UEdGraph*> Graphs{&Function};
+		Function.GetAllChildrenGraphs(Graphs);
+		const auto KeepSelection = [&Graphs](const TArray<TWeakObjectPtr<UObject>>& Selection)
+		{
+			TArray<UObject*> Kept;
+			for (const TWeakObjectPtr<UObject>& Entry : Selection)
+			{
+				UObject* Object = Entry.Get();
+				if (Object && !Graphs.ContainsByPredicate([Object](const UEdGraph* Graph)
+					{ return Object == Graph || Object->IsIn(Graph); }))
+				{
+					Kept.Add(Object);
+				}
+			}
+			return Kept;
+		};
+
+		for (IAssetEditorInstance* Instance : Editors)
+		{
+			auto& Editor = static_cast<FBlueprintEditor&>(*Instance);
+			for (int32 Index = Graphs.Num() - 1; Index >= 0; --Index)
+			{
+				const auto* Graph = Graphs[Index];
+				TArray<TSharedPtr<SDockTab>> Tabs;
+				if (Editor.FindOpenTabsContainingDocument(Graph, Tabs))
+				{
+					for (const auto& Tab : Tabs)
+					{
+						StaticCastSharedRef<SGraphEditor>(Tab->GetContent())->ClearSelectionSet();
+					}
+					Editor.CloseDocumentTab(Graph);
+				}
+			}
+
+			// Replace the inspector's pending selection as well as the selection already
+			// displayed. The queued refresh alone would leave the old property customization
+			// in place during RemoveGraph's synchronous editor notifications.
+			const auto Inspector = Editor.GetInspector();
+			Inspector->ShowDetailsForObjects(KeepSelection(Inspector->GetSelectedObjects()));
+			if (const auto Details = Inspector->GetPropertyView())
+			{
+				const auto& Selected = Details->GetSelectedObjects();
+				const auto Kept = KeepSelection(Selected);
+				if (Kept.Num() != Selected.Num())
+				{
+					Details->SetObjects(Kept, true, true);
+				}
+			}
+		}
+		return true;
 	}
 }
 
@@ -243,6 +325,12 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleRemoveFunction(const TSharedPt
 				TEXT("\"%s\" is called by %d node(s) in: %s. Removing it leaves those calls broken. Pass ")
 				TEXT("force:true if that is what you mean, or remove the calls first. Nothing has been changed."),
 				*FunctionName, Calls, *FString::Join(Callers, TEXT(", "))));
+	}
+
+	if (!ReleaseFunctionGraphViews(*Blueprint, *Target))
+	{
+		return FailOp(Result, TEXT("function_editor_unsupported"),
+			TEXT("Close the custom asset editor that is displaying this Blueprint before removing the function."));
 	}
 
 	const FScopedTransaction Transaction(NSLOCTEXT("K2Workbench", "MCPRemoveFunction", "MCP: Remove Function"));

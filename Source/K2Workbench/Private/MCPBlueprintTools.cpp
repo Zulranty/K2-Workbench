@@ -1,16 +1,22 @@
 #include "MCPCommandHandler.h"
+#include "MCPGraphPlacement.h"
+#include "MCPBlueprintEdit.h"
 #include "MCPResponse.h"
 
 #include "EdGraph/EdGraph.h"
 #include "EdGraph/EdGraphNode.h"
+#include "EdGraphNode_Comment.h"
+#include "EdGraphSchema_K2.h"
 #include "EdGraphUtilities.h"
 #include "HAL/FileManager.h"
 #include "K2Node_Event.h"
 #include "K2Node_FunctionEntry.h"
 #include "K2Node_FunctionResult.h"
+#include "K2Node_Knot.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "Misc/SecureHash.h"
 #include "ScopedTransaction.h"
 
 namespace
@@ -48,6 +54,115 @@ TSharedRef<FJsonObject> PinRef(const UEdGraphPin& Pin)
 	Ref->SetStringField(TEXT("dir"), Pin.Direction == EGPD_Input ? TEXT("in") : TEXT("out"));
 	return Ref;
 }
+
+FString LayoutRevision(const UEdGraph& Graph)
+{
+	FString State;
+	for (const UEdGraphNode* Node : Graph.Nodes)
+	{
+		if (!Node) continue;
+		State.Appendf(TEXT("%s:%d,%d,%d,%d;"), *NodeId(*Node), Node->NodePosX, Node->NodePosY, Node->NodeWidth, Node->NodeHeight);
+		const FString Title = Node->GetNodeTitle(ENodeTitleType::ListView).ToString();
+		State.Appendf(TEXT("%d:%s;%d:%s;"), Title.Len(), *Title, Node->NodeComment.Len(), *Node->NodeComment);
+		for (const UEdGraphPin* Pin : Node->Pins)
+		{
+			if (!Pin) continue;
+			State.Appendf(TEXT("%s:%d:%s:%d;"), *Pin->PinId.ToString(EGuidFormats::Digits),
+				static_cast<int32>(Pin->Direction), *Pin->PinType.PinCategory.ToString(), Pin->bHidden ? 1 : 0);
+			const FString PinName = Pin->PinName.ToString();
+			const FString Default = Pin->GetDefaultAsString();
+			State.Appendf(TEXT("%d:%s;%d:%s;"), PinName.Len(), *PinName, Default.Len(), *Default);
+			for (const UEdGraphPin* Linked : Pin->LinkedTo)
+			{
+				if (Linked && Linked->GetOwningNode())
+				{
+					State.Appendf(TEXT("%s.%s;"), *NodeId(*Linked->GetOwningNode()), *Linked->PinId.ToString(EGuidFormats::Digits));
+				}
+			}
+		}
+	}
+	uint8 Hash[FSHA1::DigestSize];
+	FSHA1::HashBuffer(*State, State.Len() * sizeof(TCHAR), Hash);
+	return BytesToHex(Hash, UE_ARRAY_COUNT(Hash)).ToLower();
+}
+
+TSharedPtr<FJsonObject> ReadLayoutGeometry(UEdGraph& Graph, const TSet<FGuid>& Selection)
+{
+	TSet<FGuid> Visible = Selection;
+	int32 Selected = 0;
+	for (const UEdGraphNode* Node : Graph.Nodes)
+	{
+		if (!Node || !Selection.Contains(Node->NodeGuid)) continue;
+		++Selected;
+		for (const UEdGraphPin* Pin : Node->Pins)
+		{
+			if (!Pin) continue;
+			for (const UEdGraphPin* Linked : Pin->LinkedTo)
+			{
+				const auto* Other = Linked ? Linked->GetOwningNode() : nullptr;
+				if (Other && Other->GetGraph() == &Graph) Visible.Add(Other->NodeGuid);
+			}
+		}
+	}
+	if (Selected != Selection.Num()) return nullptr;
+
+	TArray<TSharedPtr<FJsonValue>> Nodes, Edges;
+	for (UEdGraphNode* Node : Graph.Nodes)
+	{
+		if (!Node || (!Selection.IsEmpty() && !Visible.Contains(Node->NodeGuid))) continue;
+		const bool bComment = Node->IsA<UEdGraphNode_Comment>();
+		TMap<const UEdGraphPin*, FIntPoint> Offsets;
+		const FIntPoint Size = bComment ? FIntPoint(FMath::Max(1, Node->NodeWidth), FMath::Max(1, Node->NodeHeight))
+			: K2GraphPlacement::Measure(*Node, &Offsets);
+		const auto Row = MakeShared<FJsonObject>();
+		Row->SetStringField(TEXT("id"), NodeId(*Node));
+		Row->SetStringField(TEXT("title"), Node->GetNodeTitle(ENodeTitleType::ListView).ToString());
+		Row->SetStringField(TEXT("type"), Node->GetClass()->GetName());
+		Row->SetNumberField(TEXT("x"), Node->NodePosX);
+		Row->SetNumberField(TEXT("y"), Node->NodePosY);
+		Row->SetNumberField(TEXT("width"), Size.X);
+		Row->SetNumberField(TEXT("height"), Size.Y);
+		if (bComment) Row->SetBoolField(TEXT("comment"), true);
+		if (!Selection.IsEmpty() && !Selection.Contains(Node->NodeGuid)) Row->SetBoolField(TEXT("boundary"), true);
+
+		TArray<TSharedPtr<FJsonValue>> Pins;
+		int32 InputIndex = 0, OutputIndex = 0;
+		for (const UEdGraphPin* Pin : Node->Pins)
+		{
+			if (!Pin || (Pin->bHidden && Pin->LinkedTo.IsEmpty())) continue;
+			const bool bInput = Pin->Direction == EGPD_Input;
+			const int32 Index = bInput ? InputIndex++ : OutputIndex++;
+			const auto* Offset = Offsets.Find(Pin);
+			const FString PinId = Pin->PinId.ToString(EGuidFormats::Digits);
+			TArray<TSharedPtr<FJsonValue>> Tuple{
+				MakeShared<FJsonValueString>(PinId), MakeShared<FJsonValueString>(Pin->PinName.ToString()),
+				MakeShared<FJsonValueString>(bInput ? TEXT("in") : TEXT("out")),
+				MakeShared<FJsonValueString>(Pin->PinType.PinCategory.ToString()),
+				MakeShared<FJsonValueNumber>(Offset ? Offset->X : (bInput ? 0 : Size.X)),
+				MakeShared<FJsonValueNumber>(Offset ? Offset->Y : FMath::Min(Size.Y, 40 + Index * 24))};
+			Pins.Add(MakeShared<FJsonValueArray>(MoveTemp(Tuple)));
+			if (bInput) continue;
+			for (const UEdGraphPin* Linked : Pin->LinkedTo)
+			{
+				const auto* Other = Linked ? Linked->GetOwningNode() : nullptr;
+				if (!Other || Other->GetGraph() != &Graph
+					|| (!Selection.IsEmpty() && !Visible.Contains(Other->NodeGuid))) continue;
+				TArray<TSharedPtr<FJsonValue>> Edge{
+					MakeShared<FJsonValueString>(NodeId(*Node)), MakeShared<FJsonValueString>(PinId),
+					MakeShared<FJsonValueString>(NodeId(*Other)), MakeShared<FJsonValueString>(Linked->PinId.ToString(EGuidFormats::Digits))};
+				Edges.Add(MakeShared<FJsonValueArray>(MoveTemp(Edge)));
+			}
+		}
+		Row->SetArrayField(TEXT("pins"), MoveTemp(Pins));
+		Nodes.Add(MakeShared<FJsonValueObject>(Row));
+	}
+	const auto Result = MakeShared<FJsonObject>();
+	Result->SetStringField(TEXT("graph"), Graph.GetName());
+	Result->SetStringField(TEXT("revision"), LayoutRevision(Graph));
+	Result->SetArrayField(TEXT("positions"), MoveTemp(Nodes));
+	Result->SetArrayField(TEXT("edges"), MoveTemp(Edges));
+	return Result;
+}
 }
 
 TSharedRef<FJsonObject> FMCPCommandHandler::HandleBlueprintSnapshot(const TSharedPtr<FJsonObject>& Params)
@@ -57,7 +172,8 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleBlueprintSnapshot(const TShare
 		return BlueprintToolError(TEXT("missing_asset"), TEXT("Provide asset."));
 	Params->TryGetStringField(TEXT("mode"), Mode);
 	if (Mode.IsEmpty()) Mode = TEXT("inventory");
-	if (Mode != TEXT("inventory") && Mode != TEXT("links") && Mode != TEXT("export") && Mode != TEXT("transfer") && Mode != TEXT("layout"))
+	if (Mode != TEXT("inventory") && Mode != TEXT("links") && Mode != TEXT("export") && Mode != TEXT("transfer")
+		&& Mode != TEXT("layout") && Mode != TEXT("geometry"))
 		return BlueprintToolError(TEXT("invalid_mode"), Mode);
 	UBlueprint* Blueprint = LoadBlueprintByPath(Path, Error);
 	if (!Blueprint) return BlueprintToolError(TEXT("blueprint_not_found"), Error);
@@ -68,7 +184,7 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleBlueprintSnapshot(const TShare
 	if (!ParseNodeIds(*Params, Ids) || (Params->HasField(TEXT("graphs"))
 		&& !Params->TryGetStringArrayField(TEXT("graphs"), Names)))
 		return BlueprintToolError(TEXT("invalid_selection"), TEXT("Use graph names and unique full node GUIDs."));
-	if ((!Ids.IsEmpty() || Mode == TEXT("transfer") || Mode == TEXT("layout")) && Names.Num() != 1)
+	if ((!Ids.IsEmpty() || Mode == TEXT("transfer") || Mode == TEXT("layout") || Mode == TEXT("geometry")) && Names.Num() != 1)
 		return BlueprintToolError(TEXT("graph_required"), TEXT("Select exactly one graph."));
 	if (Mode == TEXT("transfer") && Ids.IsEmpty())
 		return BlueprintToolError(TEXT("nodes_required"), TEXT("Select nodes to transfer."));
@@ -108,6 +224,13 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleBlueprintSnapshot(const TShare
 	for (UEdGraph* Graph : Graphs)
 	{
 		if (!Graph) continue;
+		if (Mode == TEXT("geometry"))
+		{
+			const auto Geometry = ReadLayoutGeometry(*Graph, Ids);
+			if (!Geometry) return BlueprintToolError(TEXT("node_not_found"), TEXT("At least one GUID is absent from the source graph."));
+			Rows.Add(MakeShared<FJsonValueObject>(Geometry));
+			continue;
+		}
 		const auto Row = MakeShared<FJsonObject>();
 		Row->SetStringField(TEXT("graph"), Graph->GetName());
 		TArray<TSharedPtr<FJsonValue>> Issues, Boundary, Positions, Selected;
@@ -215,6 +338,108 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleBlueprintSnapshot(const TShare
 	return MCPResponse::Ok(Result);
 }
 
+namespace
+{
+	TSharedRef<FJsonObject> ApplyLayoutReroutes(UBlueprint& Blueprint, UEdGraph& Graph,
+		const TArray<TSharedPtr<FJsonValue>>& Entries)
+	{
+		struct FRoute
+		{
+			UEdGraphPin* Output;
+			UEdGraphPin* Input;
+			TArray<FIntPoint> Points;
+		};
+		TMap<FGuid, UEdGraphNode*> Nodes;
+		for (UEdGraphNode* Node : Graph.Nodes)
+		{
+			if (Node) Nodes.Add(Node->NodeGuid, Node);
+		}
+		const auto Resolve = [&Nodes](const TArray<TSharedPtr<FJsonValue>>& Wire, int32 At) -> UEdGraphPin*
+		{
+			FString NodeText, PinText;
+			FGuid NodeId, PinId;
+			if (!Wire[At]->TryGetString(NodeText) || !Wire[At + 1]->TryGetString(PinText)
+				|| !FGuid::Parse(NodeText, NodeId) || !FGuid::Parse(PinText, PinId)) return nullptr;
+			const auto* Node = Nodes.FindRef(NodeId);
+			return Node ? Node->FindPinById(PinId) : nullptr;
+		};
+		TArray<FRoute> Routes;
+		if (Entries.IsEmpty() || Entries.Num() > 8)
+			return BlueprintToolError(TEXT("invalid_reroutes"), TEXT("Provide one to eight proposed wires"));
+		for (const auto& Entry : Entries)
+		{
+			const TSharedPtr<FJsonObject>* Object = nullptr;
+			const TArray<TSharedPtr<FJsonValue>> *Wire = nullptr, *Points = nullptr;
+			if (!Entry->TryGetObject(Object) || !(*Object)->TryGetArrayField(TEXT("wire"), Wire) || Wire->Num() != 4
+				|| !(*Object)->TryGetArrayField(TEXT("points"), Points) || Points->IsEmpty() || Points->Num() > 4)
+				return BlueprintToolError(TEXT("invalid_reroute"), TEXT("Provide a four-GUID wire and one to four positions"));
+			auto* Output = Resolve(*Wire, 0);
+			auto* Input = Resolve(*Wire, 2);
+			if (!Output || !Input || Output->Direction != EGPD_Output || Input->Direction != EGPD_Input
+				|| !Output->LinkedTo.Contains(Input) || Routes.ContainsByPredicate([Output, Input](const FRoute& Route)
+					{ return Route.Output == Output && Route.Input == Input; }))
+				return BlueprintToolError(TEXT("layout_conflict"), TEXT("An original wire is missing or repeated"));
+			auto& Route = Routes.Add_GetRef({ Output, Input, {} });
+			for (const auto& Point : *Points)
+			{
+				const TArray<TSharedPtr<FJsonValue>>* Pair = nullptr;
+				double X = 0, Y = 0;
+				if (!Point->TryGetArray(Pair) || Pair->Num() != 2 || !(*Pair)[0]->TryGetNumber(X)
+					|| !(*Pair)[1]->TryGetNumber(Y) || !FMath::IsFinite(X) || !FMath::IsFinite(Y)
+					|| FMath::Abs(X) > 1000000 || FMath::Abs(Y) > 1000000)
+					return BlueprintToolError(TEXT("invalid_reroute_position"), TEXT("Expected finite graph coordinates"));
+				Route.Points.Emplace(FMath::RoundToInt(X), FMath::RoundToInt(Y));
+			}
+		}
+		FMCPBlueprintEdit Edit;
+		if (!Edit.Begin(NSLOCTEXT("K2Workbench", "LayoutReroutes", "MCP: Add Blueprint Reroutes")))
+			return BlueprintToolError(TEXT("blueprint_not_editable"), TEXT("Finish PIE and other transactions first"));
+		Edit.Modify(Blueprint);
+		Graph.Modify();
+		const auto* Schema = Graph.GetSchema();
+		const auto Connect = [Schema](UEdGraphPin* A, UEdGraphPin* B)
+		{
+			return Schema->CanCreateConnection(A, B).Response == CONNECT_RESPONSE_MAKE && Schema->TryCreateConnection(A, B);
+		};
+		const auto Result = MakeShared<FJsonObject>();
+		int32 Added = 0;
+		for (const auto& Route : Routes)
+		{
+			Route.Output->GetOwningNode()->Modify();
+			Route.Input->GetOwningNode()->Modify();
+			Route.Output->BreakLinkTo(Route.Input);
+			auto* Previous = Route.Output;
+			for (const auto& Pos : Route.Points)
+			{
+				auto* Knot = NewObject<UK2Node_Knot>(&Graph, NAME_None, RF_Transactional);
+				Knot->NodePosX = Pos.X;
+				Knot->NodePosY = Pos.Y;
+				Knot->CreateNewGuid();
+				Graph.AddNode(Knot, false, false);
+				Knot->AllocateDefaultPins();
+				if (!Connect(Previous, Knot->GetInputPin()))
+				{
+					Result->SetBoolField(TEXT("rolledBack"), Edit.RollBack());
+					return MCPResponse::Fail(Result, TEXT("reroute_connection_refused"), TEXT("Unreal refused the path without breaking another connection"));
+				}
+				Previous = Knot->GetOutputPin();
+				++Added;
+			}
+			if (!Connect(Previous, Route.Input))
+			{
+				Result->SetBoolField(TEXT("rolledBack"), Edit.RollBack());
+				return MCPResponse::Fail(Result, TEXT("reroute_connection_refused"), TEXT("Unreal refused the original consumer connection"));
+			}
+		}
+		FBlueprintEditorUtils::MarkBlueprintAsModified(&Blueprint);
+		Graph.NotifyGraphChanged();
+		Edit.Commit();
+		Result->SetNumberField(TEXT("reroutesAdded"), Added);
+		Result->SetBoolField(TEXT("changed"), true);
+		return MCPResponse::Ok(Result);
+	}
+}
+
 TSharedRef<FJsonObject> FMCPCommandHandler::HandleLayoutSelection(const TSharedPtr<FJsonObject>& Params)
 {
 	FString Asset, Name, Error;
@@ -226,6 +451,19 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleLayoutSelection(const TSharedP
 	if (!Blueprint) return BlueprintToolError(TEXT("blueprint_not_found"), Error);
 	UEdGraph* Graph = FindGraphByName(Blueprint, Name, Error);
 	if (!Graph) return BlueprintToolError(TEXT("graph_not_found"), Error);
+	FString ExpectedRevision;
+	if (Params->HasField(TEXT("revision"))
+		&& (!Params->TryGetStringField(TEXT("revision"), ExpectedRevision) || ExpectedRevision != LayoutRevision(*Graph)))
+	{
+		return BlueprintToolError(TEXT("layout_conflict"), TEXT("The graph changed after the layout was previewed."));
+	}
+	if (Params->HasField(TEXT("reroutes")))
+	{
+		const TArray<TSharedPtr<FJsonValue>>* Reroutes = nullptr;
+		if (ExpectedRevision.IsEmpty() || !Moves->IsEmpty() || !Params->TryGetArrayField(TEXT("reroutes"), Reroutes))
+			return BlueprintToolError(TEXT("invalid_reroute_plan"), TEXT("Apply a current reroute preview without positional edits"));
+		return ApplyLayoutReroutes(*Blueprint, *Graph, *Reroutes);
+	}
 
 	TMap<FString, UEdGraphNode*> Nodes;
 	for (UEdGraphNode* Node : Graph->Nodes)

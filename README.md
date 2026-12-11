@@ -12,9 +12,9 @@ K2 Workbench is an Unreal Editor plugin and MCP server for Blueprint inspection,
 
 ## Build and install
 
-Win64 packages are built for Unreal Engine **5.6.1** and **5.8.3**. Choose the installer ZIP that matches your engine build. Running the MCP server requires Node.js 20 or later.
+Win64 packages are built for Unreal Engine **5.6.1** and **5.8.4**. Choose the installer ZIP that matches your engine build. Running the MCP server requires Node.js 20 or later.
 
-1. Extract the ZIP and run `BuildAndInstall.bat` from the `K2Workbench` folder. It detects a matching Epic Games Launcher installation and installs to `Engine/Plugins/Marketplace/K2Workbench`.
+1. Extract the ZIP and run `BuildAndInstall.bat` from the `K2Workbench` folder. It detects a matching Epic Games Launcher installation and installs to `Engine/Plugins/Marketplace/K2Workbench`. The installer enables K2 Workbench by default in editors using that engine.
 2. Enable **K2 Workbench** in the project. Restart any open Unreal Editor and MCP server after installing an update.
 
 For a custom engine location, pass its path or set `UE_ROOT`.

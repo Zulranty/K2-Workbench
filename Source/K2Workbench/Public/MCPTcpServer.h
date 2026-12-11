@@ -44,6 +44,8 @@ private:
 	 */
 	TQueue<TSharedPtr<class FMCPClientConnection>, EQueueMode::Spsc> PendingClients;
 	FTSTicker::FDelegateHandle TickHandle;
+	FDelegateHandle DebugTickHandle;
+	bool bServingRequests = false;
 	int32 ListenPort = 0;
 
 	/** Per-session secret, written to SessionFilePath so the MCP server can read it without being told. */

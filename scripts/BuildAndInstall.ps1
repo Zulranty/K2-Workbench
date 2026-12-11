@@ -209,7 +209,7 @@ try {
             if ($package -ne $destination) {
                 $entries = @('Binaries', 'Intermediate')
                 if (!$inPlace) {
-                    $entries += @($descriptorName, 'Source', 'Config', 'docs', 'rust-uasset', 'scripts',
+                    $entries += @('Source', 'Config', 'docs', 'rust-uasset', 'scripts',
                         'BuildAndInstall.bat', 'README.md', 'ARCHITECTURE.md', 'LICENSE', 'ThirdPartyNotices.md')
                 }
                 foreach ($entry in $entries) {
@@ -232,6 +232,15 @@ try {
             $newManifest = Join-Path $transaction 'UnrealEditor.modules'
             [IO.File]::WriteAllText($newManifest, (($manifest | ConvertTo-Json -Depth 10) + [Environment]::NewLine))
             Install-File $newManifest (Join-Path $destination $manifestPath)
+
+            # Engine plugins require an explicit default. Read the local descriptor for in-place installs.
+            $installedDescriptor = Join-Path $destination $descriptorName
+            $sourceDescriptor = if ($inPlace) { $installedDescriptor } else { Join-Path $package $descriptorName }
+            $descriptor = Read-Json $sourceDescriptor
+            $descriptor | Add-Member -NotePropertyName 'EnabledByDefault' -NotePropertyValue $true -Force
+            $newDescriptor = Join-Path $transaction $descriptorName
+            [IO.File]::WriteAllText($newDescriptor, (($descriptor | ConvertTo-Json -Depth 20) + [Environment]::NewLine))
+            Install-File $newDescriptor $installedDescriptor
         } catch {
             for ($i = $changes.Count - 1; $i -ge 0; --$i) {
                 $change = $changes[$i]
