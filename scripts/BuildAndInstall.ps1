@@ -109,12 +109,14 @@ function Remove-InstallerScratch([string] $Directory, [string] $Parent, [string]
     }
 }
 
-function Install-File([string] $Source, [string] $Target) {
-    if ([IO.File]::Exists($Target) -and (Get-Sha256 $Source) -eq (Get-Sha256 $Target)) { return }
+function Install-File([string] $Source, [string] $Target, [switch] $RefreshTimestamp) {
+    if (!$RefreshTimestamp -and [IO.File]::Exists($Target) -and (Get-Sha256 $Source) -eq (Get-Sha256 $Target)) { return }
     $parent = Split-Path -Parent $Target
     [void][IO.Directory]::CreateDirectory($parent)
     $new = Join-Path $transaction ([guid]::NewGuid().ToString('N'))
     [IO.File]::Copy($Source, $new)
+    # UBT uses modification times to invalidate cached rules and build inputs.
+    [IO.File]::SetLastWriteTimeUtc($new, [DateTime]::UtcNow)
     $backup = $null
     if ([IO.File]::Exists($Target)) {
         $backup = "$new.old"
@@ -204,6 +206,21 @@ try {
         $changes = [Collections.Generic.List[object]]::new()
 
         try {
+            # Read the local descriptor for in-place installs.
+            $installedDescriptor = Join-Path $destination $descriptorName
+            $sourceDescriptor = if ($inPlace) { $installedDescriptor } else { Join-Path $package $descriptorName }
+            $descriptor = Read-Json $sourceDescriptor
+            $refreshRules = $false
+            if (!$inPlace) {
+                $previousVersion = $null
+                if ([IO.File]::Exists($installedDescriptor)) {
+                    try { $previousVersion = (Read-Json $installedDescriptor).Version }
+                    catch { Write-Verbose "Replacing unreadable installed descriptor at $installedDescriptor." }
+                }
+                # An upgrade must invalidate UBT's cached rules even when their contents match.
+                $refreshRules = $previousVersion -ne $descriptor.Version
+            }
+
             if (!$inPlace) { Install-RuntimeDirectory (Join-Path $package 'mcp-server') 'mcp-server' }
             if (!$inPlace -or $fromSource) { Install-RuntimeDirectory (Join-Path $package 'Tools') 'Tools' }
             if ($package -ne $destination) {
@@ -218,7 +235,8 @@ try {
                     foreach ($file in Get-ChildItem -LiteralPath $source -Recurse -File) {
                         $relative = $file.FullName.Substring($package.Length + 1)
                         if ($relative -eq $manifestPath -or $file.FullName -eq $dllPath -or $file.Extension -eq '.pdb') { continue }
-                        Install-File $file.FullName (Join-Path $destination $relative)
+                        $refreshRule = $refreshRules -and $file.Name.EndsWith('.Build.cs', [StringComparison]::OrdinalIgnoreCase)
+                        Install-File $file.FullName (Join-Path $destination $relative) -RefreshTimestamp:$refreshRule
                     }
                 }
             }
@@ -233,10 +251,7 @@ try {
             [IO.File]::WriteAllText($newManifest, (($manifest | ConvertTo-Json -Depth 10) + [Environment]::NewLine))
             Install-File $newManifest (Join-Path $destination $manifestPath)
 
-            # Engine plugins require an explicit default. Read the local descriptor for in-place installs.
-            $installedDescriptor = Join-Path $destination $descriptorName
-            $sourceDescriptor = if ($inPlace) { $installedDescriptor } else { Join-Path $package $descriptorName }
-            $descriptor = Read-Json $sourceDescriptor
+            # Engine plugins require an explicit default.
             $descriptor | Add-Member -NotePropertyName 'EnabledByDefault' -NotePropertyValue $true -Force
             $newDescriptor = Join-Path $transaction $descriptorName
             [IO.File]::WriteAllText($newDescriptor, (($descriptor | ConvertTo-Json -Depth 20) + [Environment]::NewLine))

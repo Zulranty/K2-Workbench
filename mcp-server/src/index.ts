@@ -447,7 +447,7 @@ const isToolEnabled = (name: string): boolean | undefined => {
 const server = new McpServer(
   {
     name: "k2-workbench",
-    version: "0.1.2",
+    version: "0.1.3",
   },
   {
     // Off is a supported answer: on the minimal profile the whole point is that context is

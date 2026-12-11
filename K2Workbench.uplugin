@@ -1,7 +1,7 @@
 {
   "FileVersion": 3,
-  "Version": 3,
-  "VersionName": "0.1.2",
+  "Version": 4,
+  "VersionName": "0.1.3",
   "FriendlyName": "K2 Workbench",
   "Description": "Inspect and edit Blueprints through MCP, compare Git revisions, and profile Play In Editor sessions.",
   "Category": "Editor",
