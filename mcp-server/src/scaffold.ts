@@ -23,8 +23,9 @@ import type { BridgeLike } from "./autoLayout.js";
 import { autoLayoutGraph } from "./autoLayout.js";
 import { addEventHandler, type HandlerAction } from "./eventHandler.js";
 import { reviewBlueprint } from "./review.js";
+import { checkVariableSupport, type VariableDetails } from "./variableDetails.js";
 
-export interface ScaffoldVariable {
+export interface ScaffoldVariable extends VariableDetails {
   name: string;
   type: string;
   defaultValue?: string;
@@ -89,6 +90,7 @@ export async function scaffoldBlueprint(bridge: BridgeLike, spec: ScaffoldSpec):
   // --- the Blueprint itself ---------------------------------------------------------------------
   // Save is deferred to the end: saving an empty Blueprint and then saving it again is two disk
   // writes for one asset, and a failure in between leaves a saved-but-empty asset on disk.
+  await checkVariableSupport(bridge, spec.variables ?? []);
   await bridge.send("create_blueprint", {
     packagePath: spec.packagePath,
     parentClass: spec.parentClass,
@@ -99,12 +101,8 @@ export async function scaffoldBlueprint(bridge: BridgeLike, spec: ScaffoldSpec):
   // --- state before behaviour --------------------------------------------------------------------
   for (const variable of spec.variables ?? []) {
     try {
-      await bridge.send("add_variable", {
-        path: objectPath,
-        variableName: variable.name,
-        type: variable.type,
-        defaultValue: variable.defaultValue,
-      });
+      const { name, ...settings } = variable;
+      await bridge.send("add_variable", { ...settings, path: objectPath, variableName: name });
       result.variablesAdded.push(variable.name);
     } catch (err) {
       // One bad variable should not cost the caller the whole feature; it is reported and the rest

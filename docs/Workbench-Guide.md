@@ -209,12 +209,43 @@ Use the function's graph row for function metadata and any existing graph row fo
   ["EventGraph", [
     ["variable-meta", "bIndicatorActive", "category", "Internal"],
     ["variable-meta", "bIndicatorActive", "access", "private"],
+    ["variable-meta", "bIndicatorActive", "blueprintReadOnly", "true"],
     ["variable-meta", "bIndicatorActive", "description", "Whether the status indicator is active."]
   ]]
 ]
 ```
 
 Function access accepts `public`, `protected`, or `private`. Member access accepts `public` or `private` and controls the Blueprint Private flag independently of Instance Editable. Use an empty category for Unreal's default category. Use the `description` field to edit Unreal's Description. It accepts line breaks and Unicode. Pass an empty string to clear it. A saved patch reports the metadata it verified against the package on disk.
+
+### Member variable settings
+
+Use `unreal_add_variable` or a `variables` entry in `unreal_scaffold_blueprint` to set the initial value and Details options together.
+
+```json
+{"op":"unreal_add_variable","args":{"path":"/Game/BP_Example","variableName":"bReady","type":"bool","defaultValue":false,"blueprintReadOnly":true}}
+```
+
+For an existing member, pass only the settings to change. Compile and save after editing. To compile, save and verify the edit together, use a saved `patch` with `variable-meta`.
+
+```json
+{"op":"unreal_set_variable_details","args":{"path":"/Game/BP_Example","variableName":"bReady","blueprintReadOnly":true}}
+```
+
+| Details group | Fields |
+| --- | --- |
+| Organization | `category`, `tooltip` |
+| Access and exposure | `instanceEditable`, `blueprintReadOnly`, `private`, `exposeOnSpawn`, `exposeToCinematics`, `show3DWidget` |
+| Storage and display | `config`, `transient`, `saveGame`, `advancedDisplay`, `multiLine`, `deprecated`, `deprecationMessage` |
+| Slider and value limits | `uiMin`, `uiMax`, `clampMin`, `clampMax`, `units` |
+| Type-specific options | `bitmask`, `bitmaskEnum` (enum path), `getOptions` (function name) |
+| Field notifications | `fieldNotify`, `fieldNotifyTargets` (names separated by `\|`) |
+| Networking | `replication` (`none`, `replicated` or `repnotify`), `replicationCondition` (such as `OwnerOnly` or `COND_OwnerOnly`) |
+
+Use JSON booleans for flags. Set a flag to `false` to turn it off or use an empty string to clear a text field or range. An empty category restores Default. In `variable-meta`, `description` is an alias for `tooltip`, and `access` sets `private`. Patch rows also accept `"true"` and `"false"`.
+
+Edit the Blueprint that declares the member. Available options depend on its type and owner. In a patch, enable Instance Editable before Show 3D Widget, Field Notify before its targets and replication before its condition. A single details call handles this ordering. Disabling replication clears the condition and keeps the existing notification graph.
+
+Read back with `unreal_list_variables`. False flags are omitted. Use `match` to include zero defaults. For existing members use `unreal_rename_variable`, `unreal_set_variable_type` and `unreal_set_class_default` to change the name, type and default respectively.
 
 ```json
 {"op":"patch","args":{"path":"/Game/BP_Example","patch":[["UpdateCount",[["fn"],["local","Count","int","7"],["get-local","read","Count"],["set-local","write","Count"],["+","entry.then","write.execute"],["+","read.Count","write.Count"]]]],"save":true}}

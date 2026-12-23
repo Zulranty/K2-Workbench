@@ -181,7 +181,7 @@ type VerifiedPackage = {
   package: string;
   state: "verified" | "failed" | "superseded";
   changes?: { graph: string; nodes: number; added: number; removed: number }[];
-  metadata?: { kind: "function" | "variable"; target: string; field: "category" | "access"; value: string }[];
+  metadata?: { kind: "function" | "variable"; target: string; field: string; value: string }[];
 };
 
 export type PatchReceipt = {

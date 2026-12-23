@@ -1,5 +1,6 @@
 #include "K2WorkbenchAssetLibrary.h"
 #include "MCPWidgetGuids.h"
+#include "MCPVariableDetails.h"
 
 #include "BlueprintPatch.h"
 #include "Algo/Compare.h"
@@ -460,16 +461,16 @@ bool ApplyMetadata(UBlueprint& Blueprint, UEdGraph& Graph, const FOperation& Ope
 {
 	const auto& Args = Operation.Tokens;
 	const bool bFunction = Args[0] == TEXT("function-meta");
-	const FString& Field = Args[bFunction ? 1 : 2];
+	FString Field = Args[bFunction ? 1 : 2];
 	FString Value = Args.Last();
 	const bool bCategory = Field == TEXT("category");
 	const bool bDescription = Field == TEXT("description");
-	if (!bDescription && ((!bCategory && Field != TEXT("access")) || Value.Contains(TEXT("\n")) || Value.Contains(TEXT("\r"))))
+	if (bFunction && !bDescription && ((!bCategory && Field != TEXT("access")) || Value.Contains(TEXT("\n")) || Value.Contains(TEXT("\r"))))
 	{
 		Error = TEXT("Expected description, category, or access. Category and access must be on one line");
 		return false;
 	}
-	if (bCategory)
+	if (bFunction && bCategory)
 	{
 		Value.TrimStartAndEndInline();
 		if (Value.IsEmpty())
@@ -543,58 +544,29 @@ bool ApplyMetadata(UBlueprint& Blueprint, UEdGraph& Graph, const FOperation& Ope
 			Error = TEXT("Member variable is not declared by this Blueprint: ") + Args[1];
 			return false;
 		}
-		FBPVariableDescription& Variable = Blueprint.NewVariables[Index];
+		const FBPVariableDescription& Variable = Blueprint.NewVariables[Index];
 		Target = Variable.VarName.ToString();
-		if (bCategory)
-		{
-			bChanged = Variable.Category.ToString() != Value;
-			if (bChanged)
-			{
-				Blueprint.Modify();
-				Variable.Category = FText::FromString(Value);
-			}
-		}
-		else if (bDescription)
-		{
-			const FName& Key = FBlueprintMetadata::MD_Tooltip;
-			const bool bHasDescription = Variable.HasMetaData(Key);
-			bChanged = Value.IsEmpty() ? bHasDescription : !bHasDescription || !Variable.GetMetaData(Key).Equals(Value, ESearchCase::CaseSensitive);
-			if (bChanged)
-			{
-				Blueprint.Modify();
-				if (Value.IsEmpty())
-				{
-					Variable.RemoveMetaData(Key);
-				}
-				else
-				{
-					Variable.SetMetaData(Key, Value);
-				}
-			}
-		}
-		else
+		FString Setting = bDescription ? TEXT("tooltip") : Field;
+		if (Field == TEXT("access"))
 		{
 			if (Value != TEXT("public") && Value != TEXT("private"))
 			{
 				Error = TEXT("Variable access must be public or private");
 				return false;
 			}
-			const auto& Key = FBlueprintMetadata::MD_Private;
-			const bool bPrivate = Value == TEXT("private");
-			const bool bHasPrivate = Variable.HasMetaData(Key);
-			bChanged = bPrivate ? !bHasPrivate || Variable.GetMetaData(Key) != TEXT("true") : bHasPrivate;
-			if (bChanged)
-			{
-				Blueprint.Modify();
-				if (bPrivate)
-				{
-					Variable.SetMetaData(Key, TEXT("true"));
-				}
-				else
-				{
-					Variable.RemoveMetaData(Key);
-				}
-			}
+			Setting = TEXT("private");
+			Value = Value == TEXT("private") ? TEXT("true") : TEXT("false");
+		}
+		MCPVariableDetails::FEdits Changes;
+		if (!Changes.Add(Setting, Value, Blueprint, Variable, Error)) return false;
+		bChanged = Changes.Apply(Blueprint, Index);
+
+		// Keep one receipt per setting, including when both spellings occur in a patch.
+		if (Setting == TEXT("tooltip")) Field = TEXT("description");
+		if (Setting == TEXT("private"))
+		{
+			Field = TEXT("access");
+			Value = Value == TEXT("true") ? TEXT("private") : TEXT("public");
 		}
 	}
 

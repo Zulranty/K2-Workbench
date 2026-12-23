@@ -29,6 +29,7 @@ public class K2Workbench : ModuleRules
 			"RHI",
 			"TraceLog",
 			"UnrealEd",
+			"FieldNotification",
 			"AutomationController",
 			"FunctionalTesting",
 			"LevelEditor",

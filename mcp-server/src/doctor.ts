@@ -111,6 +111,7 @@ export const FEATURE_PROBE_LIST: Array<{ cmd: string; feature: string }> = [
     { cmd: "list_variables", feature: "reading a Blueprint's variables" },
     { cmd: "create_data_table", feature: "Data Tables" },
     { cmd: "save_asset", feature: "saving anything that is not a Blueprint" },
+    { cmd: "set_variable_details", feature: "editing Blueprint member variable settings" },
     { cmd: "set_variable_replication", feature: "changing a variable's replication" },
     { cmd: "watch_runtime", feature: "watching values change during Play-In-Editor" },
     { cmd: "run_console_command", feature: "the console - ce, Ke, cheats, cvars, stat" },

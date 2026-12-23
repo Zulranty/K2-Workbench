@@ -1,5 +1,6 @@
 #include "MCPCommandHandler.h"
 #include "MCPWidgetGuids.h"
+#include "MCPVariableDetails.h"
 #include "Misc/OutputDeviceNull.h"
 #include "ImageUtils.h"
 #include "EdGraphToken.h"
@@ -629,7 +630,8 @@ static bool IsPathDestructiveCommand(const FString& Cmd)
 		TEXT("create_material_instance"), TEXT("build_material_graph"), TEXT("k2_material_patch"), TEXT("k2_material_instance"),
 		TEXT("create_function"), TEXT("add_node"),
 		TEXT("connect_pins"), TEXT("set_pin_default_value"), TEXT("remove_node"),
-		TEXT("add_variable"), TEXT("build_graph"), TEXT("k2_apply_blueprint_patch"), TEXT("organize_graph"), TEXT("save_blueprint"),
+		TEXT("add_variable"), TEXT("set_variable_details"), TEXT("set_variable_replication"),
+		TEXT("build_graph"), TEXT("k2_apply_blueprint_patch"), TEXT("organize_graph"), TEXT("save_blueprint"),
 		TEXT("k2_layout_selection"), TEXT("k2_blueprint_structure"),
 		TEXT("k2_blueprint_timeline"), TEXT("k2_blueprint_refactor"),
 		TEXT("delete_asset"), TEXT("refresh_blueprint"), TEXT("add_component"),
@@ -949,6 +951,10 @@ TSharedRef<FJsonObject> FMCPCommandHandler::Dispatch(const TSharedRef<FJsonObjec
 	else if (Cmd == TEXT("add_variable"))
 	{
 		Response = HandleAddVariable(Params);
+	}
+	else if (Cmd == TEXT("set_variable_details"))
+	{
+		Response = HandleSetVariableDetails(Params);
 	}
 	else if (Cmd == TEXT("set_variable_replication"))
 	{
@@ -1384,6 +1390,7 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandlePing(const TSharedPtr<FJsonObj
 	Result->SetStringField(TEXT("plugin"), TEXT("K2Workbench"));
 	Result->SetNumberField(TEXT("protocolVersion"), 1);
 	Result->SetNumberField(TEXT("workbenchContract"), 1);
+	Result->SetBoolField(TEXT("variableDetails"), true);
 	// When this binary was compiled.
 	//
 	// Sounds like trivia; it is the fix for a class of failure that has now cost time three times.
@@ -2842,8 +2849,7 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleAddVariable(const TSharedPtr<F
 			TEXT("variable_name_too_long: %d characters, limit is %d"), VariableName.Len(), NAME_SIZE - 1));
 	}
 
-	FString Category, DefaultValue;
-	Params->TryGetStringField(TEXT("category"), Category);
+	FString DefaultValue;
 	Params->TryGetStringField(TEXT("defaultValue"), DefaultValue);
 
 	FString LoadError;
@@ -2869,6 +2875,15 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleAddVariable(const TSharedPtr<F
 		}
 	}
 
+	// Validate the full request before allocating a variable or changing any child Blueprint.
+	FBPVariableDescription Pending;
+	Pending.VarName = VarFName;
+	Pending.VarType = PinType;
+	Pending.PropertyFlags |= CPF_DisableEditOnInstance;
+	MCPVariableDetails::FEdits Edits;
+	FString Error;
+	if (!Edits.Parse(*Params, *Blueprint, Pending, Error)) return MakeErrorResponse(Error);
+
 	const FScopedTransaction Transaction(NSLOCTEXT("K2Workbench", "MCPAddVariable", "MCP: Add Variable"));
 	Blueprint->Modify();
 
@@ -2878,36 +2893,9 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleAddVariable(const TSharedPtr<F
 		return MakeErrorResponse(FString::Printf(TEXT("add_variable_failed: %s"), *VariableName));
 	}
 
-	// Replication, the flags half of multiplayer state. repNotify also creates the
-	// OnRep_<Name> function graph the same way the editor does, so the caller can
-	// immediately build logic inside it.
-	bool bReplicated = false, bRepNotify = false;
-	Params->TryGetBoolField(TEXT("replicated"), bReplicated);
-	Params->TryGetBoolField(TEXT("repNotify"), bRepNotify);
-	if (bReplicated || bRepNotify)
-	{
-		const int32 VarIndex = FBlueprintEditorUtils::FindNewVariableIndex(Blueprint, VarFName);
-		if (VarIndex == INDEX_NONE)
-		{
-			return MakeErrorResponse(TEXT("internal: variable added but not found for replication setup"));
-		}
-		Blueprint->NewVariables[VarIndex].PropertyFlags |= CPF_Net;
-		if (bRepNotify)
-		{
-			const FName RepFuncName(*FString::Printf(TEXT("OnRep_%s"), *VariableName));
-			UEdGraph* RepGraph = FBlueprintEditorUtils::CreateNewGraph(
-				Blueprint, RepFuncName, UEdGraph::StaticClass(), UEdGraphSchema_K2::StaticClass());
-			FBlueprintEditorUtils::AddFunctionGraph<UClass>(Blueprint, RepGraph, /*bIsUserCreated=*/true, nullptr);
-			Blueprint->NewVariables[VarIndex].PropertyFlags |= CPF_RepNotify;
-			Blueprint->NewVariables[VarIndex].RepNotifyFunc = RepFuncName;
-		}
-		FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
-	}
-
-	if (!Category.IsEmpty())
-	{
-		FBlueprintEditorUtils::SetBlueprintVariableCategory(Blueprint, VarFName, nullptr, FText::FromString(Category));
-	}
+	const int32 Index = FBlueprintEditorUtils::FindNewVariableIndex(Blueprint, VarFName);
+	if (Index == INDEX_NONE) return MakeErrorResponse(TEXT("internal: newly added variable missing"));
+	if (Edits.Apply(*Blueprint, Index)) FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
 
 	TSharedRef<FJsonObject> Result = MakeShared<FJsonObject>();
 	Result->SetBoolField(TEXT("added"), true);
@@ -2922,18 +2910,40 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleAddVariable(const TSharedPtr<F
 	return MakeOkResponse(Result);
 }
 
-/**
- * Change an existing variable's replication.
- *
- * add_variable could set this at creation and nothing could ever change it, so the audit's most
- * expensive check - server-writes-unreplicated, priced at 100 because it reads as "it works for the
- * host" and nobody can reproduce it alone - ended at "mark it Replicated" and handed the work back
- * to a person. A tool that finds the bug and cannot fix it is half a tool.
- *
- * Only variables this Blueprint declares can be changed. One inherited from a parent Blueprint or
- * from C++ lives somewhere else, and silently doing nothing would be the worst available answer, so
- * both cases are named rather than reported as "not found".
- */
+TSharedRef<FJsonObject> FMCPCommandHandler::HandleSetVariableDetails(const TSharedPtr<FJsonObject>& Params)
+{
+	FString Path, VariableName, Error;
+	if (!Params || !Params->TryGetStringField(TEXT("path"), Path)
+		|| !Params->TryGetStringField(TEXT("variableName"), VariableName) || VariableName.IsEmpty() || VariableName.Len() >= NAME_SIZE)
+	{
+		return MakeErrorResponse(TEXT("missing_param: path and a valid variableName are required"));
+	}
+	UBlueprint* Blueprint = LoadBlueprintByPath(Path, Error);
+	if (!Blueprint) return MakeErrorResponse(Error);
+
+	const FName Name(*VariableName);
+	const int32 Index = FBlueprintEditorUtils::FindNewVariableIndex(Blueprint, Name);
+	if (Index == INDEX_NONE)
+	{
+		return MakeErrorResponse(Blueprint->ParentClass && Blueprint->ParentClass->FindPropertyByName(Name)
+			? TEXT("variable_is_inherited: change the declaring Blueprint instead")
+			: TEXT("variable_not_found: ") + VariableName);
+	}
+
+	MCPVariableDetails::FEdits Edits;
+	if (!Edits.Parse(*Params, *Blueprint, Blueprint->NewVariables[Index], Error)) return MakeErrorResponse(Error);
+	if (Edits.Values.IsEmpty()) return MakeErrorResponse(TEXT("missing_param: specify at least one variable setting"));
+
+	const FScopedTransaction Transaction(NSLOCTEXT("K2Workbench", "MCPSetVariableDetails", "MCP: Edit Variable Details"));
+	const bool bChanged = Edits.Apply(*Blueprint, Index);
+	if (bChanged) FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
+
+	const auto Result = MakeShared<FJsonObject>();
+	Result->SetStringField(TEXT("variable"), VariableName);
+	Result->SetBoolField(TEXT("changed"), bChanged);
+	return MakeOkResponse(Result);
+}
+
 /**
  * Watch values change while the game is actually running.
  *
@@ -3477,6 +3487,7 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleSetVariableReplication(const T
 			TEXT("missing_param: path, variableName and mode are required. mode is \"none\", \"replicated\" or \"repnotify\"."));
 	}
 
+	if (VariableName.IsEmpty() || VariableName.Len() >= NAME_SIZE) return MakeErrorResponse(TEXT("bad_param: invalid variableName"));
 	const FString Wanted = Mode.ToLower();
 	if (Wanted != TEXT("none") && Wanted != TEXT("replicated") && Wanted != TEXT("repnotify"))
 	{
@@ -3520,10 +3531,7 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleSetVariableReplication(const T
 			Names.Num() > 0 ? *FString::Join(Names, TEXT(", ")) : TEXT("(no variables of its own)")));
 	}
 
-	FBPVariableDescription& Description = Blueprint->NewVariables[VarIndex];
-	const bool bWasReplicated = (Description.PropertyFlags & CPF_Net) != 0;
-	const bool bWasRepNotify = (Description.PropertyFlags & CPF_RepNotify) != 0;
-	const FString Before = bWasRepNotify ? TEXT("repnotify") : (bWasReplicated ? TEXT("replicated") : TEXT("none"));
+	const FString Before = MCPVariableDetails::ReplicationMode(Blueprint->NewVariables[VarIndex]);
 	if (Before == Wanted)
 	{
 		TSharedRef<FJsonObject> Same = MakeShared<FJsonObject>();
@@ -3535,71 +3543,29 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleSetVariableReplication(const T
 		return MakeOkResponse(Same);
 	}
 
+	MCPVariableDetails::FEdits Changes;
+	FString Value(Wanted);
+	if (!Changes.Add(TEXT("replication"), Value, *Blueprint, Blueprint->NewVariables[VarIndex], LoadError))
+	{
+		return MakeErrorResponse(LoadError);
+	}
 	const FScopedTransaction Transaction(
 		NSLOCTEXT("K2Workbench", "MCPSetVariableReplication", "MCP: Set Variable Replication"));
-	Blueprint->Modify();
+	const int32 PreviousGraphCount = Blueprint->FunctionGraphs.Num();
+	Changes.Apply(*Blueprint, VarIndex);
 
 	FString RepFunction;
 	FString Note;
-	if (Wanted == TEXT("none"))
+	if (Wanted == TEXT("repnotify"))
 	{
-		Description.PropertyFlags &= ~(CPF_Net | CPF_RepNotify);
-		if (bWasRepNotify)
-		{
-			// The OnRep_ graph is deliberately left alone. It may hold real logic, and deleting a
-			// graph in order to change a flag is not a trade anybody asked for.
-			Description.RepNotifyFunc = NAME_None;
-			Note = FString::Printf(
-				TEXT("The OnRep_%s function graph was left in place - it may hold logic, and it is simply never ")
-				TEXT("called now. Remove it yourself if it is dead."), *VariableName);
-		}
+		RepFunction = Blueprint->NewVariables[VarIndex].RepNotifyFunc.ToString();
+		Note = Blueprint->FunctionGraphs.Num() > PreviousGraphCount
+			? TEXT("Created an empty function graph: ") + RepFunction
+			: TEXT("Reused the existing function graph: ") + RepFunction;
 	}
-	else
+	else if (Before == TEXT("repnotify"))
 	{
-		Description.PropertyFlags |= CPF_Net;
-		if (Wanted == TEXT("repnotify"))
-		{
-			const FName RepFuncName(*FString::Printf(TEXT("OnRep_%s"), *VariableName));
-			RepFunction = RepFuncName.ToString();
-			Description.PropertyFlags |= CPF_RepNotify;
-			Description.RepNotifyFunc = RepFuncName;
-
-			// Reuse an existing OnRep_ graph rather than adding a second one. Going repnotify ->
-			// none -> repnotify is an ordinary thing to do while working, and it must not leave a
-			// trail of duplicate graphs behind it.
-			bool bHasGraph = false;
-			TArray<UEdGraph*> AllGraphs;
-			Blueprint->GetAllGraphs(AllGraphs);
-			for (const UEdGraph* Graph : AllGraphs)
-			{
-				if (Graph && Graph->GetFName() == RepFuncName)
-				{
-					bHasGraph = true;
-					break;
-				}
-			}
-			if (bHasGraph)
-			{
-				Note = FString::Printf(TEXT("Reused the existing OnRep_%s graph."), *VariableName);
-			}
-			else
-			{
-				UEdGraph* RepGraph = FBlueprintEditorUtils::CreateNewGraph(
-					Blueprint, RepFuncName, UEdGraph::StaticClass(), UEdGraphSchema_K2::StaticClass());
-				FBlueprintEditorUtils::AddFunctionGraph<UClass>(Blueprint, RepGraph, /*bIsUserCreated=*/true, nullptr);
-				Note = FString::Printf(
-					TEXT("Created the OnRep_%s function graph, and it is EMPTY. RepNotify only means clients are ")
-					TEXT("told the value changed - put what should happen on that change inside it, or this is no ")
-					TEXT("different from plain replicated."), *VariableName);
-			}
-		}
-		else if (bWasRepNotify)
-		{
-			Description.PropertyFlags &= ~CPF_RepNotify;
-			Description.RepNotifyFunc = NAME_None;
-			Note = FString::Printf(
-				TEXT("OnRep_%s is no longer called. The graph itself was left in place."), *VariableName);
-		}
+		Note = TEXT("The existing RepNotify graph was left in place.");
 	}
 
 	FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
@@ -7155,28 +7121,7 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleListVariables(const TSharedPtr
 			Entry->SetStringField(TEXT("defaultValue"), Desc.DefaultValue);
 			Entry->SetBoolField(TEXT("defaultFromUncompiledEdit"), true);
 		}
-		if (!Desc.Category.IsEmpty())
-		{
-			Entry->SetStringField(TEXT("category"), Desc.Category.ToString());
-		}
-		// Whether a designer can set this per-instance is the difference between a variable that is
-		// part of the Blueprint's interface and one that is internal bookkeeping, and it is exactly
-		// what someone reading an unfamiliar Blueprint wants to know.
-		Entry->SetBoolField(TEXT("instanceEditable"), (Desc.PropertyFlags & CPF_DisableEditOnInstance) == 0
-			&& (Desc.PropertyFlags & CPF_Edit) != 0);
-		Entry->SetBoolField(TEXT("blueprintReadOnly"), (Desc.PropertyFlags & CPF_BlueprintReadOnly) != 0);
-		const FName& PrivateKey = FBlueprintMetadata::MD_Private;
-		Entry->SetBoolField(TEXT("private"), Desc.HasMetaData(PrivateKey) && Desc.GetMetaData(PrivateKey) == TEXT("true"));
-		// Replication, because in a networked game it is the difference between a variable that
-		// works and one that works only on the machine that changed it. A server RPC that sets an
-		// unreplicated variable is the single most common multiplayer bug in Blueprints, and it
-		// passes every other check: it compiles, it reviews clean, and it behaves perfectly until
-		// a second player connects.
-		Entry->SetBoolField(TEXT("replicated"), (Desc.PropertyFlags & CPF_Net) != 0);
-		if (!Desc.RepNotifyFunc.IsNone())
-		{
-			Entry->SetStringField(TEXT("repNotify"), Desc.RepNotifyFunc.ToString());
-		}
+		MCPVariableDetails::Describe(Desc, *Entry);
 		Variables.Add(MakeShared<FJsonValueObject>(Entry));
 	}
 

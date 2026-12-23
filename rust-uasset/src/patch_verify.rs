@@ -4,7 +4,7 @@ use std::{
     fs,
 };
 
-use rust_uasset::{graph::Pin, guess_package_path, object, package::Package, property::Value};
+use rust_uasset::{graph::Pin, guess_package_path, object, package::Package, property::{StructValue, Value}};
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]
@@ -383,6 +383,64 @@ fn metadata_text(value: Option<&Value>) -> Option<String> {
     }
 }
 
+// Decode the member declaration independently of the editor. Presence-only tags may have
+// an empty DataValue, while boolean metadata must contain a true value.
+fn variable_detail(variable: &StructValue, field: &str) -> Option<String> {
+    let flags = || variable.get("PropertyFlags")?.as_i64().map(|value| value as u64);
+    let flag = |mask| Some((flags()? & mask != 0).to_string());
+    let key = match field {
+        "category" => return metadata_text(variable.get("Category")),
+        "instanceEditable" => return Some((flags()? & 0x10001 == 1).to_string()),
+        "blueprintReadOnly" => return flag(0x10),
+        "transient" => return flag(0x2000),
+        "config" => return flag(0x4000),
+        "saveGame" => return flag(0x0100_0000),
+        "deprecated" => return flag(0x2000_0000),
+        "exposeToCinematics" => return flag(0x0002_0000_0000),
+        "advancedDisplay" => return flag(0x0400_0000_0000),
+        "replication" => {
+            let handler = variable.get("RepNotifyFunc").and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty() && s != "None");
+            return match (flags()? & 0x0001_0000_0020, handler) {
+                (0, false) => Some("none".into()),
+                (0x20, false) => Some("replicated".into()),
+                (0x0001_0000_0020, true) => Some("repnotify".into()),
+                _ => None,
+            };
+        }
+        "replicationCondition" => return match variable.get("ReplicationCondition") {
+            None => Some("COND_None".into()),
+            Some(value) => value.as_str().map(str::to_owned),
+        },
+        "access" => "BlueprintPrivate",
+        "description" => "Tooltip",
+        "show3DWidget" => "MakeEditWidget",
+        "units" => "ForceUnits",
+        "fieldNotifyTargets" => "FieldNotify",
+        "exposeOnSpawn" | "multiLine" | "bitmask" | "bitmaskEnum" | "getOptions"
+        | "deprecationMessage" | "fieldNotify" | "uiMin" | "uiMax" | "clampMin" | "clampMax" => field,
+        _ => return None,
+    };
+    let item = match variable.get("MetaDataArray") {
+        Some(Value::Array(items)) => items.iter().filter_map(Value::as_struct)
+            .find(|item| item.get("DataKey").and_then(Value::as_str)
+                .is_some_and(|name| name.eq_ignore_ascii_case(key))),
+        None => None,
+        _ => return None,
+    };
+    let value = match item.and_then(|item| item.get("DataValue")) {
+        Some(value) => value.as_str()?,
+        None => "",
+    };
+    let enabled = value.eq_ignore_ascii_case("true") || value == "1";
+    Some(match field {
+        "access" => if enabled { "private" } else { "public" }.into(),
+        "bitmask" | "fieldNotify" => item.is_some().to_string(),
+        "exposeOnSpawn" | "show3DWidget" | "multiLine" => enabled.to_string(),
+        _ => value.to_owned(),
+    })
+}
+
 fn verify_metadata(package: &Package, expected: &SavedPackage) -> Result<(), String> {
     let export = |path: &str| {
         let name = path.rsplit(['.', ':']).next().unwrap_or_default();
@@ -433,7 +491,7 @@ fn verify_metadata(package: &Package, expected: &SavedPackage) -> Result<(), Str
                     }
                 }
             }
-            ("variable", "category" | "access" | "description") => {
+            ("variable", field) => {
                 let blueprint = match &mut blueprint {
                     Some(blueprint) => blueprint,
                     slot @ None => slot.insert(object::read_object(package, export(asset_name).ok_or_else(missing)?)),
@@ -444,25 +502,7 @@ fn verify_metadata(package: &Package, expected: &SavedPackage) -> Result<(), Str
                 let variable = variables.iter().filter_map(Value::as_struct)
                     .find(|var| var.get("VarName").and_then(Value::as_str) == Some(edit.target.as_str()))
                     .ok_or_else(missing)?;
-                if edit.field == "category" {
-                    metadata_text(variable.get("Category"))
-                } else {
-                    let key = if edit.field == "description" { "tooltip" } else { "BlueprintPrivate" };
-                    let item = match variable.get("MetaDataArray") {
-                        Some(Value::Array(items)) => items.iter().filter_map(Value::as_struct)
-                            .find(|item| item.get("DataKey").and_then(Value::as_str)
-                                .is_some_and(|name| name.eq_ignore_ascii_case(key))),
-                        None => None,
-                        _ => return Err(missing()),
-                    };
-                    match (edit.field.as_str(), item) {
-                        ("description", None) => Some(String::new()),
-                        ("description", Some(item)) => item.get("DataValue").and_then(Value::as_str).map(str::to_owned),
-                        (_, None) => Some("public".into()),
-                        (_, Some(item)) if item.get("DataValue").and_then(Value::as_str) == Some("true") => Some("private".into()),
-                        _ => None,
-                    }
-                }
+                variable_detail(variable, field)
             }
             _ => return Err(format!("{context}: unknown metadata field {}", edit.field)),
         };
@@ -600,6 +640,29 @@ fn pin_difference(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn member_flags_are_independent_and_metadata_markers_can_be_empty() {
+        use rust_uasset::property::Property;
+        let mut member = StructValue {
+            type_name: "BPVariableDescription".into(),
+            fields: vec![Property::new("PropertyFlags", Value::UInt(0x0000040000010011))],
+            native: false,
+        };
+        assert_eq!(variable_detail(&member, "blueprintReadOnly").as_deref(), Some("true"));
+        assert_eq!(variable_detail(&member, "instanceEditable").as_deref(), Some("false"));
+        assert_eq!(variable_detail(&member, "advancedDisplay").as_deref(), Some("true"));
+        assert_eq!(variable_detail(&member, "access").as_deref(), Some("public"));
+        assert_eq!(variable_detail(&member, "bitmask").as_deref(), Some("false"));
+        assert_eq!(variable_detail(&member, "unknown"), None);
+        let tag = StructValue {
+            type_name: "BPVariableMetaDataEntry".into(),
+            fields: vec![Property::new("DataKey", Value::Name("Bitmask".into()))],
+            native: false,
+        };
+        member.fields.push(Property::new("MetaDataArray", Value::Array(vec![Value::Struct(Box::new(tag))])));
+        assert_eq!(variable_detail(&member, "bitmask").as_deref(), Some("true"));
+    }
 
     #[test]
     fn verification_input_requires_nonempty_saved_snapshots() {

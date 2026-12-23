@@ -502,7 +502,7 @@ TSharedRef<FJsonObject> FMCPCommandHandler::HandleBlueprintTimeline(const TShare
 		{
 			Error = TEXT("Create a Timeline in an event graph with a unique, valid member name");
 		}
-		else if ((Timeline = FBlueprintEditorUtils::AddNewTimeline(Blueprint, FName(*Name))))
+		else if ((Timeline = FBlueprintEditorUtils::AddNewTimeline(Blueprint, FName(*Name))) != nullptr)
 		{
 			Graph->Modify();
 			Node = NewObject<UK2Node_Timeline>(Graph, NAME_None, RF_Transactional);

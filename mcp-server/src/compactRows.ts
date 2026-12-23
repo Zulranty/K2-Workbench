@@ -63,7 +63,11 @@ export function omitDefault<T extends Row>(row: T, key: string, defaultValue: un
 }
 
 /** The boolean fields on a Blueprint variable, all of which mean "no" when absent. */
-export const VARIABLE_FLAGS = ["isArray", "instanceEditable", "blueprintReadOnly", "private", "replicated"] as const;
+export const VARIABLE_FLAGS = [
+  "isArray", "instanceEditable", "blueprintReadOnly", "private", "replicated",
+  "exposeOnSpawn", "exposeToCinematics", "show3DWidget", "config", "transient", "saveGame",
+  "advancedDisplay", "multiLine", "deprecated", "bitmask", "fieldNotify",
+] as const;
 
 /**
  * Compact one Blueprint variable for a model's eyes.

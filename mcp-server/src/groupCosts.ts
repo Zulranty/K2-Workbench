@@ -11,7 +11,7 @@ export const SEARCH_BASELINE_TOKENS = 2111;
 
 /** Tokens added by enabling each group. */
 export const GROUP_COST_TOKENS: Record<string, number> = {
-  core: 11060,
+  core: 11184,
   ai: 294,
   anim: 1678,
   cine: 299,
@@ -20,25 +20,25 @@ export const GROUP_COST_TOKENS: Record<string, number> = {
   edit: 6095,
   epic: 377,
   input: 1307,
-  maintenance: 5778,
+  maintenance: 6204,
   materials: 3527,
-  runtime: 3736,
-  scene: 5604,
+  runtime: 3762,
+  scene: 5438,
   ui: 3555,
   vfx: 698,
   workbench: 971,
 };
 
 /** Everything enabled at once, for the rare job that genuinely needs the whole surface. */
-export const ALL_GROUPS_TOKENS = 54034;
+export const ALL_GROUPS_TOKENS = 54445;
 
 /** Naming the eight tools one Blueprint feature needs, instead of enabling the `core` group. */
-export const FEATURE_SET_TOKENS = 5907;
+export const FEATURE_SET_TOKENS = 6055;
 
 /** Standing cost of each preset, enabled on its own from the `search` baseline. */
 export const PRESET_COST_TOKENS: Record<string, number> = {
   diagnose: 11665,
-  feature: 9077,
+  feature: 9201,
   ui: 8774,
   data: 7870,
   cpp: 5588,

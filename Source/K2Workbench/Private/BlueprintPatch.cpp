@@ -359,7 +359,15 @@ bool ParsePatch(const FString& Json, TArray<FGraphPatch>& Graphs, FString& Error
 			{
 				const auto& Value = (*Values)[Index];
 				FString Token;
-				if (Value->Type != EJson::String || !Value->TryGetString(Token))
+				if (Verb == TEXT("variable-meta") && Index == 3 && Value->Type == EJson::Boolean)
+				{
+					Token = Value->AsBool() ? TEXT("true") : TEXT("false");
+				}
+				else if (Verb == TEXT("variable-meta") && Index == 3 && Value->Type == EJson::Number)
+				{
+					Token = FString::Printf(TEXT("%.15g"), Value->AsNumber());
+				}
+				else if (Value->Type != EJson::String || !Value->TryGetString(Token))
 				{
 					Error = Name + TEXT(": operation arguments must be strings: ") + Verb;
 					return false;

@@ -121,6 +121,7 @@ const HUMAN_READABLE: Record<string, string> = {
   set_pin_default_value: "set a value on a node",
   remove_node: "removed a node",
   add_variable: "added a variable",
+  set_variable_details: "edited variable details",
   add_component: "added a component",
   set_component_property: "changed a component setting",
   set_class_default: "changed a class default",

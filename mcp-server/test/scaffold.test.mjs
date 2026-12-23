@@ -168,3 +168,29 @@ test("a failure to create the Blueprint stops everything, because nothing else c
   await assert.rejects(() => scaffoldBlueprint(bridge, SPEC), /package_already_exists/);
   assert.equal(bridge.calls.some((c) => c.cmd === "add_variable"), false);
 });
+
+test("scaffold preserves member flags, explicit false and numeric ranges", async () => {
+  const bridge = fakeBridge({ ping: () => ({ variableDetails: true }) });
+  await scaffoldBlueprint(bridge, {
+    ...SPEC,
+    variables: [
+      { name: "bReady", type: "bool", defaultValue: "false", blueprintReadOnly: true, instanceEditable: false },
+      { name: "Total", type: "int", uiMin: 0, clampMax: 10, category: "State" },
+    ],
+  });
+  assert.equal(bridge.order().filter(cmd => cmd === "ping").length, 1);
+  assert.deepEqual(bridge.calls.filter(call => call.cmd === "add_variable").map(call => call.params), [
+    { path: SPEC.packagePath + "." + SPEC.packagePath.split("/").pop(), variableName: "bReady",
+      type: "bool", defaultValue: "false", blueprintReadOnly: true, instanceEditable: false },
+    { path: SPEC.packagePath + "." + SPEC.packagePath.split("/").pop(), variableName: "Total",
+      type: "int", uiMin: 0, clampMax: 10, category: "State" },
+  ]);
+});
+
+test("old editor cannot silently lose member settings or leave an empty scaffold", async () => {
+  const bridge = fakeBridge({ ping: () => ({}) });
+  await assert.rejects(() => scaffoldBlueprint(bridge, {
+    ...SPEC, variables: [{ name: "bReady", type: "bool", blueprintReadOnly: false }],
+  }), /Restart Unreal Editor/);
+  assert.deepEqual(bridge.order(), ["ping"]);
+});

@@ -20,6 +20,7 @@ import { trimFloatPaddingIn, trimFloatPadding } from "./trimFloats.js";
 import { dedupeRepeatedStructs, MARKER_PATTERN } from "./dedupeStructs.js";
 import { summariseRuntime } from "./verifyRuntime.js";
 import { walkChain, describeGates } from "./inputChain.js";
+import { checkVariableSupport, variableDetails } from "./variableDetails.js";
 import { normaliseEngineType, normaliseFieldTypes, typeHint } from "./engineTypes.js";
 import { findInDataTables } from "./findInDataTables.js";
 import { matchSymptoms } from "./symptoms.js";
@@ -447,7 +448,7 @@ const isToolEnabled = (name: string): boolean | undefined => {
 const server = new McpServer(
   {
     name: "k2-workbench",
-    version: "0.1.3",
+    version: "0.1.4",
   },
   {
     // Off is a supported answer: on the minimal profile the whole point is that context is
@@ -672,7 +673,7 @@ const TOOL_GROUPS: Record<string, string[]> = {
   ],
   // trace_variable sits with find_references because they are the same question asked of different
   // things - "where is this used" - and a caller reaching for one usually wants the other.
-  maintenance: ["unreal_undo", "unreal_document_asset", "unreal_asset_status", "unreal_find_references", "unreal_trace_variable", "unreal_trace_function_calls", "unreal_set_variable_type", "unreal_create_asset", "unreal_delete_asset", "unreal_rename_asset", "unreal_duplicate_asset", "unreal_rename_variable", "unreal_rename_function", "unreal_remove_variable", "unreal_rename_component", "unreal_remove_component", "unreal_remove_function", "unreal_refresh_blueprint"],
+  maintenance: ["unreal_undo", "unreal_document_asset", "unreal_asset_status", "unreal_find_references", "unreal_trace_variable", "unreal_trace_function_calls", "unreal_set_variable_type", "unreal_set_variable_details", "unreal_create_asset", "unreal_delete_asset", "unreal_rename_asset", "unreal_duplicate_asset", "unreal_rename_variable", "unreal_rename_function", "unreal_remove_variable", "unreal_rename_component", "unreal_remove_component", "unreal_remove_function", "unreal_refresh_blueprint"],
   // Only compile_cpp. find_source stays in `core`, and the reason is worth writing down because the
   // obvious tidy-up is wrong: enabling "core" enables CORE_PROFILE_TOOLS, not this table's `core`
   // entry, and find_source is in that set. Moving it here would have changed what unreal_list_tools
@@ -2134,38 +2135,22 @@ register(
   {
     title: "Add a member variable to a Blueprint",
     description:
-      "Adds a new member variable to a Blueprint. type is a compact type descriptor: bool, byte, int, int64, float, " +
-      "double, string, name, text, vector, rotator, transform; object:<ClassName> or class:<ClassName> for object " +
-      "and class references; struct:<Name> and enum:<Name> for your own types.\n\n" +
-      "Containers, which most real Blueprint state is: append \"[]\" for an array (\"name[]\", \"object:Actor[]\"), " +
-      "append \"<set>\" for a set of unique values (\"name<set>\"), or write map<key,value> for a keyed table " +
-      "(\"map<name,int>\" for a score per player, \"map<name,object:Actor>\"). Two parallel arrays is the shape " +
-      "this replaces. A map key must be hashable - int, name, string, enum and object references are; vector, text " +
-      "and hashless structs are refused with the reason.\n\n" +
-      "Fails if a variable with that name already exists on this Blueprint.",
+      "Add a Blueprint member with its default and Details settings. Type accepts bool, byte, int, int64, float, double, " +
+      "string, name, text, vector, rotator, transform, object:Actor, class:Pawn, struct:Name, enum:Name, " +
+      "name[], name<set> or map<name,int>. Map keys must be hashable. Duplicate names fail.",
     inputSchema: {
-      path: z.string().describe('Blueprint path; /Game/UI/BP_Foo and /Game/UI/BP_Foo.BP_Foo both work.'),
-      variableName: z.string().describe("New variable name."),
-      type: z
-        .string()
-        .describe(
-          'Compact type descriptor, e.g. "bool", "float", "string", "vector", "object:StaticMeshComponent". ' +
-            'Append "[]" for an array - "name[]", "object:Actor[]" - which is what most real Blueprint state is.'
-        ),
-      category: z.string().optional().describe("Optional category for grouping in the editor's My Blueprint panel."),
-      defaultValue: z.string().optional().describe("Optional literal default value, string-serialized."),
+      path: z.string(),
+      variableName: z.string(),
+      type: z.string(),
+      defaultValue: engineValue.optional(),
+      ...variableDetails,
     },
   },
-  async ({ path, variableName, type, category, defaultValue }) => {
+  async ({ path, variableName, type, defaultValue, ...details }) => {
     try {
-      // Translate the C++ spelling before sending. A model that has just read a header via
-      // unreal_find_source writes FVector, and the bridge takes "vector"; see engineTypes.ts.
+      await checkVariableSupport(bridge, [details]);
       const result = await bridge.send<AddVariableResult>("add_variable", {
-        path,
-        variableName,
-        type: normaliseEngineType(type),
-        category,
-        defaultValue,
+        path, variableName, type: normaliseEngineType(type), defaultValue, ...details,
       });
 
       // Say it here, where the decision was just made.
@@ -2184,6 +2169,30 @@ register(
       return jsonResult(result);
     } catch (err) {
       return errorResult(err, typeHint(type));
+    }
+  }
+);
+
+register(
+  "unreal_set_variable_details",
+  {
+    title: "Edit Blueprint member variable details",
+    description:
+      "Update only the specified Details settings of an existing Blueprint member. Use false to turn flags off, " +
+      '"" to clear text or ranges. uiMin/uiMax set the slider, clampMin/clampMax limit the value. ' +
+      "Use an enum path for bitmaskEnum, pipe-separated names for fieldNotifyTargets and e.g. OwnerOnly for replicationCondition. " +
+      "Compile and save afterwards. Rename, retype and class defaults have separate commands.",
+    inputSchema: {
+      path: z.string().min(1),
+      variableName: z.string().min(1),
+      ...variableDetails,
+    },
+  },
+  async args => {
+    try {
+      return jsonResult(await bridge.send("set_variable_details", args));
+    } catch (err) {
+      return errorResult(err);
     }
   }
 );
@@ -3568,16 +3577,8 @@ register(
   {
     title: "Read a Blueprint's variables",
     description:
-      "Lists the variables a Blueprint declares, with type, default, category and whether a designer can set each " +
-      "one per instance. **Use this to see what state a Blueprint holds** - it is usually the first question worth " +
-      "asking about an unfamiliar one. " +
-      "This is a direct read, so unlike unreal_search_project it cannot lag behind a write you just made." +
-      "\n\n" +
-      "`type` is the same compact descriptor unreal_add_variable accepts - \"int\", \"object:SkeletalMesh[]\", " +
-      "\"struct:TimerHandle\" - so a type read here can be pasted straight into a call that creates one.\n\n" +
-      "`instanceEditable`, `blueprintReadOnly` and `replicated` appear only when true. On updated editor builds, " +
-      "`private` follows the same rule and reports Blueprint Private. The default category is omitted. " +
-      "`defaultValue` appears only when it is not the type's zero (0, False, \"\", None or () as appropriate).",
+      "List Blueprint members and settings. False flags and default category are omitted. defaultValue appears only when it is " +
+      "not the type's zero unless filtered. repNotify names the handler.",
     inputSchema: {
       path: z.string().describe('Blueprint path; /Game/UI/BP_Foo and /Game/UI/BP_Foo.BP_Foo both work.'),
       match: z
@@ -9569,21 +9570,18 @@ register(
     // This project measured ~600 extra characters pushing a 7B into truncating its output
     // mid-JSON, so the budget is spent on what a caller needs in order to act.
     description:
-      "**Build the entire thing in one call: the Blueprint, its variables, its components, and its event logic.** " +
-      "Reach for this first whenever you are creating something new. " +
-      "The order is handled for you: variables and components exist before any graph references them, and the " +
-      "Blueprint is compiled once at the end, then laid out, reviewed and saved. " +
-      "A step that fails is reported in `failures` and the rest still proceeds. " +
-      "Everything here is also available as separate tools if you need finer control.",
+      "Create a Blueprint, add member variables with their Details, attach components and build event logic. " +
+      "Compiles once, lays out, reviews and saves. Failed steps are listed in failures and other steps continue.",
     inputSchema: {
       packagePath: z.string().describe('Where to create it, e.g. "/Game/Blueprints/BP_Pickup".'),
       parentClass: z.string().describe('Parent class: "Actor", "Pawn", "Character", "ActorComponent", or a Blueprint path.'),
       variables: z
         .array(
-          z.object({
+          z.strictObject({
             name: z.string(),
-            type: z.string().describe('Compact type: "float", "int", "bool", "text", "object:Texture2D", "struct:S_Item", "enum:E_State".'),
-            defaultValue: z.string().optional(),
+            type: z.string(),
+            defaultValue: engineValue.optional(),
+            ...variableDetails,
           })
         )
         .optional()

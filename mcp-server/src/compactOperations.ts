@@ -159,8 +159,9 @@ export function createCompactOperations({ bridge, jsonResult, errorResult, saved
         ["function-meta", "description", "Describe the function"],
         ["variable-meta", "memberName", "category", "Internal"],
         ["variable-meta", "memberName", "access", "private"],
+        ["variable-meta", "memberName", "blueprintReadOnly", "true"],
         ["variable-meta", "memberName", "description", "Describe the variable"],
-      ], types: "int, vector, type[], type<set>, map<key,value>, actor:, object:, class:, softobject:, softclass:, interface:, enum:, struct:. Use a name or full asset path after :." },
+      ], variableSettings: "Use any unreal_set_variable_details field as a variable-meta key.", types: "int, vector, type[], type<set>, map<key,value>, actor:, object:, class:, softobject:, softclass:, interface:, enum:, struct:. Use a name or full asset path after :." },
     }],
     ["bp", { tool: "unreal_create_blueprint", finish: ({ path, saved }) => jsonResult({ path, saved }) }],
     ["fn", {

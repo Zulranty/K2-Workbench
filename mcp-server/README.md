@@ -222,10 +222,10 @@ This check uses a size estimate. The gateway benchmark counts with `o200k_base`.
 |---|---:|---|
 | `compact` | 248 | default gateway, individual or batched operation docs on demand |
 | `search` | 2487 | direct Blueprint reads and pin edits, plus on-demand tools |
-| `minimal` | 4618 | twelve fixed tools for a small local model |
-| `core` | 13443 | the authoring spine |
-| `lazy` | 13758 | `core` plus deferred groups |
-| `full` | 54348 | everything |
+| `minimal` | 4743 | twelve fixed tools for a small local model |
+| `core` | 13567 | the authoring spine |
+| `lazy` | 13882 | `core` plus deferred groups |
+| `full` | 54731 | everything |
 <!-- costs:end -->
 
 The three flagship journeys — a bug, a feature and a change, each run from the sentence a person
@@ -259,6 +259,7 @@ graph -> drill into one node, instead of ever dumping a whole Blueprint's raw en
 | `unreal_set_pin_default_value` | `set_pin_default_value` | Set a literal default on an unconnected input pin. |
 | `unreal_remove_node` | `remove_node` | Remove a node by id, breaking its links first. |
 | `unreal_add_variable` | `add_variable` | Add a member variable (compact type descriptor: `bool`, `int`, `float`, `vector`, `object:<Class>`, ...). |
+| `unreal_set_variable_details` | `set_variable_details` | Change settings of an existing Blueprint member, including Blueprint Read Only. |
 | `unreal_set_variable_replication` | `set_variable_replication` | Set an existing variable to `none` / `replicated` / `repnotify`, creating or reusing its `OnRep_` graph. |
 | `unreal_watch_runtime` | `watch_runtime` | Sample variables on live actors during PIE, in every world, labelled by net role. |
 | `unreal_run_console_command` | `run_console_command` | Run a console line - `ce`, `Ke`, cheats, cvars, `stat` - in the running game or the editor. |
